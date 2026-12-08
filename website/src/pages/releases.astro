@@ -1,0 +1,17 @@
+---
+import Guide from "../layouts/Guide.astro";
+import { docs, releases, route } from "../links";
+---
+<Guide section="Release history" title="Follow changes by version." description="GitHub is the canonical source for CTFProof release status, release notes and available assets.">
+  <h2>V1.1.0 · Windows distribution</h2>
+  <p>Introduces Windows AMD64 distribution packaging, checksum generation and automated Windows verification. The CLI command, detector rules and report format remain the same as V1.0.0.</p>
+  <p><a href={docs + "releases/v1.1.0.md"}>Read the V1.1.0 distribution notes ↗</a></p>
+  <h2>V1.0.0 · Initial release</h2>
+  <p>Introduces validation of owner-declared player scope, strict ZIP inspection and redacted findings from ten detector categories.</p>
+  <p><a href={releases + "/tag/v1.0.0"}>Read the V1.0.0 release ↗</a></p>
+  <div slot="aside">
+    <h2>Check availability</h2>
+    <p><a href={releases}>Open published releases ↗</a> to see the exact attached files. Drafts are not public downloads.</p>
+    <p><a href={route("download/")}>Checksum and build guide →</a></p>
+  </div>
+</Guide>

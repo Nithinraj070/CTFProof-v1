@@ -1,0 +1,50 @@
+---
+import Base from "../layouts/Base.astro";
+import Workbench from "../components/Workbench.astro";
+import { route } from "../links";
+const rules = [
+  "Exact declared flags", "Configured flag formats", "Supported private key encodings",
+  "GitHub token patterns", "GitLab token patterns", "Labelled AWS secret values",
+  "Credential assignments", "Database connection strings", "Credential material paths", "Solution material paths",
+];
+---
+<Base title="Inspect your CTF release" description="CTFProof checks declared player files for documented flag and credential patterns before release. An offline-first CLI for Windows.">
+  <section class="hero">
+    <div class="frame hero-grid">
+      <div class="hero-copy">
+        <p class="kicker">Release checks for CTF authors</p>
+        <h1>Know what <em>reaches</em> your players.</h1>
+        <p class="lead">CTFProof checks a declared set of player files for exposed flags and credentials before a challenge goes out.</p>
+        <div class="actions">
+          <a class="button primary" href={route("download/")}>Get CTFProof <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href={route("quick-start/")}>Read the quick start <span aria-hidden="true">→</span></a>
+        </div>
+        <p class="platform">Windows AMD64 · Offline-first CLI</p>
+      </div>
+      <Workbench />
+    </div>
+  </section>
+  <div class="paper">
+    <section class="frame section review-section" aria-labelledby="review-title">
+      <div class="section-intro">
+        <p class="kicker">Release review</p>
+        <h2 id="review-title">Start with the files you mean to share.</h2>
+        <p>A private note or a flag buried inside a handout can reach players by mistake. An owner policy gives the review an explicit boundary.</p>
+      </div>
+      <ol class="review-flow">
+        <li><h3>Declare the scope</h3><p>List player paths, author-only paths and explicit flags in a policy outside the challenge directory.</p></li>
+        <li><h3>Capture and check</h3><p>The CLI checks the manifest and captured bytes. It inspects supported text and strict ZIP members without extraction or execution.</p></li>
+        <li><h3>Review the report</h3><p>Read the redacted evidence, coverage and eligibility. A complete scan can still find a release blocker.</p></li>
+      </ol>
+    </section>
+    <section class="frame section rules-section" aria-labelledby="rules-title">
+      <div class="section-intro">
+        <p class="kicker">Ten documented detector categories</p>
+        <h2 id="rules-title">Know which signals the scan can see.</h2>
+        <p>Detection is finite. Unsupported content in the selected scope makes coverage incomplete.</p>
+        <a class="text-link" href={route("security/")}>Read the security model <span aria-hidden="true">→</span></a>
+      </div>
+      <ul class="rule-list">{rules.map((rule) => <li>{rule}</li>)}</ul>
+    </section>
+  </div>
+</Base>

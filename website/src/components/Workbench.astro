@@ -1,0 +1,68 @@
+<section class="workbench" aria-labelledby="workbench-title" data-workbench>
+  <header class="workbench-head">
+    <h2 id="workbench-title">Release workbench</h2>
+    <span class="sample-label"><i></i>Synthetic example</span>
+  </header>
+  <div class="controls" aria-label="Review steps" hidden>
+    <button type="button" data-stage="scope" aria-pressed="true" aria-controls="sample-scope">Scope</button>
+    <button type="button" data-stage="inspect" aria-pressed="false" aria-controls="sample-inspect">Inspect</button>
+    <button type="button" data-stage="result" aria-pressed="false" aria-controls="sample-result">Result</button>
+  </div>
+  <div class="stage-space">
+    <div class="sample-panel" id="sample-scope" data-panel>
+      <h3>Owner policy</h3>
+      <ul class="sample-files">
+        <li><span>challenge.yml</span><span class="selected">Player</span></li>
+        <li><span>handout.zip</span><span class="selected">Player</span></li>
+        <li><span>author/notes.md</span><span>Excluded</span></li>
+      </ul>
+      <p>Included files are captured for inspection. Author-only files are excluded from exposure scanning.</p>
+    </div>
+    <div class="sample-panel" id="sample-inspect" data-panel>
+      <h3>Supported checks</h3>
+      <ul class="sample-files inspection">
+        <li><span>challenge.yml</span><span>Manifest and text</span></li>
+        <li><span>handout.zip</span><span>Structure and members</span></li>
+        <li><span>ZIP member</span><span class="amber">1 flag match</span></li>
+      </ul>
+      <p>A declared flag was found in supported ZIP member text. The report masks the member name and the matched value.</p>
+    </div>
+    <div class="sample-panel" id="sample-result" data-panel>
+      <h3>Blocked by a declared flag</h3>
+      <dl class="sample-files verdict">
+        <div><dt>Coverage complete</dt><dd class="selected">Yes</dd></div>
+        <div><dt>Release eligible</dt><dd class="amber">No</dd></div>
+        <div><dt>Matched value</dt><dd class="redaction">[REDACTED]</dd></div>
+      </dl>
+      <p>Every selected input was checked. The exact flag match still blocks eligibility.</p>
+    </div>
+  </div>
+  <p class="workbench-caption">Illustrates a local CLI run. This site accepts no uploads.</p>
+  <span class="sr-only" aria-live="polite" data-stage-announcement></span>
+</section>
+
+<script>
+  for (const workbench of document.querySelectorAll<HTMLElement>("[data-workbench]")) {
+    const controls = workbench.querySelector<HTMLElement>(".controls");
+    const announcement = workbench.querySelector<HTMLElement>("[data-stage-announcement]");
+    const buttons = Array.from(workbench.querySelectorAll<HTMLButtonElement>("[data-stage]"));
+    const panels = workbench.querySelectorAll<HTMLElement>("[data-panel]");
+    if (!controls || !announcement || buttons.length === 0) continue;
+
+    function select(button: HTMLButtonElement) {
+      const active = button.getAttribute("aria-controls");
+      for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+      for (const panel of panels) panel.hidden = panel.id !== active;
+    }
+
+    select(buttons[0]);
+    controls.hidden = false;
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        workbench.setAttribute("data-interacted", "");
+        select(button);
+        announcement.textContent = button.textContent?.trim() + " step shown.";
+      });
+    }
+  }
+</script>

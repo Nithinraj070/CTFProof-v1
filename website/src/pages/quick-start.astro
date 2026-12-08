@@ -1,0 +1,36 @@
+---
+import Guide from "../layouts/Guide.astro";
+import { docs, route } from "../links";
+const policy = `schema_version: ctfproof.exposure/v1
+player_paths:
+  - challenge.yml
+  - handout.md
+author_only_paths: []
+declared_flags:
+  - value: "CTF{SYNTHETIC_EXAMPLE}"
+flag_formats: []
+exceptions: []`;
+const command = String.raw`.\ctfproof-v1.1.0-windows-amd64.exe validate --policy C:\owner\release-policy.yml C:\path\to\challenge`;
+---
+<Guide section="Quick start" title="Declare, validate, review." description="Give the Windows CLI a challenge folder and an owner policy. Read the JSON report for coverage, findings and eligibility.">
+  <h2>Get the CLI</h2>
+  <p>Use an attached Windows executable or the vendor-mode source build from the <a href={route("download/")}>download guide</a>.</p>
+  <h2>Write the owner policy</h2>
+  <p>Save the policy outside the challenge directory. The supplied paths must account for the captured files as either player-facing or author-only. Replace the synthetic flag with an explicit owner declaration for your release. Keep real unreleased flags out of public repositories.</p>
+  <pre><code>{policy}</code></pre>
+  <h2>Run validation</h2>
+  <p>The challenge needs one root <code>challenge.yml</code> or <code>challenge.yaml</code> with a non-empty <code>name</code>. Open PowerShell in the extracted release ZIP directory, or adapt the executable path to <code>.\bin\ctfproof.exe</code> for a source build.</p>
+  <pre><code>{command}</code></pre>
+  <h2>Read the report and exit code</h2>
+  <ul>
+    <li><code>0</code> means coverage completed with no blocker. Warnings may remain.</li>
+    <li><code>1</code> means coverage completed and found a blocker.</li>
+    <li><code>2</code> means invocation failed or coverage was incomplete.</li>
+  </ul>
+  <p>Check <code>release_eligible</code> separately from the exit code and <code>coverage_complete</code>. Empty <code>declared_flags</code> always makes the release ineligible.</p>
+  <div slot="aside">
+    <h2>Reference</h2>
+    <p><a href={docs + "cli.md"}>CLI commands and report fields ↗</a></p>
+    <p><a href={docs + "phase-2.3-content-exposure-policy.md"}>Full owner policy schema ↗</a></p>
+  </div>
+</Guide>

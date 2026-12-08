@@ -1,0 +1,23 @@
+---
+import Guide from "../layouts/Guide.astro";
+import { docs } from "../links";
+---
+<Guide section="Security model" title="Understand the scope of a result." description="CTFProof reports which declared release inputs completed its checks and whether the release meets the separate eligibility gate.">
+  <h2>Capture first</h2>
+  <p>The Windows validator captures bytes from verified handles before inspection, then checks the immutable snapshot. The snapshot is not atomic across a whole directory. Files added after enumeration can be absent from the capture.</p>
+  <h2>Bounded inspection</h2>
+  <p>Workers handle supported UTF-8 text and strict single-disk classic ZIP archives with Stored or Deflate entries. Workers do not execute challenge content or extract members to disk. The CLI does not scan nested archives, binary media or Git history. Unsupported selected content, worker failures and exceeded limits make coverage incomplete.</p>
+  <h2>Redacted findings</h2>
+  <p>Reports use rule IDs, safe locations and fixed redaction markers, with no matched values or source snippets. ZIP member names are masked. Detection can miss unknown formats, obfuscated values or undeclared flags. The rules do not verify whether a token or key is active.</p>
+  <h2>Coverage and eligibility</h2>
+  <p><code>coverage_complete</code> applies to the exact declared player-facing scope. The independent <code>release_eligible</code> gate also needs verified snapshot, policy, scope and rule-set bindings, the complete detector set, at least one explicitly declared flag and no blockers. Warnings alone do not block eligibility. Exceptions acknowledge findings and have no effect on eligibility.</p>
+  <h2>Runtime limits</h2>
+  <p>The core has no network client. Windows Job Object controls limit parser workers, which inherit the current user token. OS-level network denial and a hard process-wide memory cap for the parent are not implemented. Some synchronous filesystem and process-launch calls may be uninterruptible.</p>
+  <p>The CLI validates release inputs and has no package writer or publication command.</p>
+  <div slot="aside">
+    <h2>Technical references</h2>
+    <p><a href={docs + "cli.md"}>CLI security boundary and numeric limits ↗</a></p>
+    <p><a href={docs + "phase-2.3-content-exposure-policy.md"}>Approved rules and policy ↗</a></p>
+    <p><a href={docs + "phase-0/08-security-threat-model.md"}>Threat model ↗</a></p>
+  </div>
+</Guide>

@@ -1,0 +1,29 @@
+---
+import Guide from "../layouts/Guide.astro";
+import { releases, route } from "../links";
+const build = String.raw`$env:GOTOOLCHAIN = 'local'
+$env:GOPROXY = 'off'
+$env:GOSUMDB = 'off'
+New-Item -ItemType Directory -Force bin | Out-Null
+go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o bin\ctfproof.exe .\cmd\ctfproof`;
+const hashes = String.raw`Get-FileHash .\ctfproof-v1.1.0-windows-amd64.exe -Algorithm SHA256
+Get-FileHash .\ctfproof-v1.1.0-windows-amd64.zip -Algorithm SHA256`;
+---
+<Guide section="Download" title="Run CTFProof on Windows." description="Use a published Windows AMD64 asset from GitHub, or build the CLI from source in Go vendor mode.">
+  <h2>Choose a release asset</h2>
+  <p>Open <a href={releases}>GitHub Releases</a> and check a published release for attached files. The standalone executable is ready to run from PowerShell. The distribution ZIP adds the CLI guide, exposure policy, and licence notices. Extract it to a directory you control.</p>
+  <p>Download a binary only when GitHub lists it on a published release. A draft or an automatic source archive is not an attached Windows binary.</p>
+  <h2>Compare SHA-256 checksums</h2>
+  <p>Download <code>SHA256SUMS.txt</code> from the same release when provided. For V1.1.0 the commands below calculate the local checksums. Run the one for the file you downloaded.</p>
+  <pre><code>{hashes}</code></pre>
+  <p>Compare the <code>Hash</code> value with that filename in <code>SHA256SUMS.txt</code>. This checks file integrity against the list. The checksum does not independently verify the publisher. The executable has no Authenticode signature.</p>
+  <h2>Build from source</h2>
+  <p>From the CLI repository root in Windows PowerShell with Go 1.27.4, use the vendored dependencies.</p>
+  <pre><code>{build}</code></pre>
+  <a class="text-link" href={route("quick-start/")}>Continue to your first validation →</a>
+  <div slot="aside">
+    <h2>Platform</h2>
+    <p>Windows AMD64 (x64). The release scope does not include Windows ARM64, Linux or macOS.</p>
+    <p><a href={releases}>See published releases ↗</a></p>
+  </div>
+</Guide>
