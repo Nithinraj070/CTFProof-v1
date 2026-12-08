@@ -48,5 +48,5 @@ jobs:
           $env:GOARCH = 'amd64'
           $env:CGO_ENABLED = '0'
           $output = Join-Path $env:RUNNER_TEMP 'ctfproof-ci.exe'
-          go build -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
+          go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
           if ($LASTEXITCODE -ne 0) { throw 'Windows AMD64 build failed.' }

@@ -33,10 +33,10 @@ jobs:
       - name: Verify checked out commit
         shell: pwsh
         run: |
-          $tagCommit = (git rev-list -n 1 $env:RELEASE_TAG).Trim()
-          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GITHUB_SHA) {
-            throw 'Checked out commit does not match the triggering tag commit.'
-          }
+          $tagCommit = git rev-parse --verify ("refs/tags/" + $env:RELEASE_TAG + "^{commit}")
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:GITHUB_SHA) { throw 'The tag does not resolve to the triggering release commit.' }
+          $headCommit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $headCommit -cne $tagCommit) { throw 'HEAD does not match the triggering release commit.' }
 
       - name: Set up Go 1.27.4
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go v7.1.0
@@ -59,7 +59,7 @@ jobs:
           $env:GOARCH = 'amd64'
           $env:CGO_ENABLED = '0'
           $output = Join-Path $env:RUNNER_TEMP "ctfproof-$env:RELEASE_TAG-windows-amd64.exe"
-          go build -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
+          go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
           if ($LASTEXITCODE -ne 0) { throw 'Windows AMD64 release build failed.' }
 
       - name: Package executable and checksums
