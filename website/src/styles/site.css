@@ -108,6 +108,7 @@ h1, .section h2 { font: 400 clamp(3.65rem, 7vw, 6.7rem)/.98 var(--display); lett
 @keyframes redact { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 .paper { background: var(--paper); color: var(--ink); color-scheme: light; }
 .paper a:hover { color: var(--rust); }
+.paper :focus-visible { outline-color: var(--rust); }
 .paper .kicker { color: var(--rust); }
 .section { padding-block: clamp(3rem, 6vw, 5.2rem); display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(2rem, 8vw, 7rem); }
 .section + .section { border-top: 1px solid var(--paper-line); }
