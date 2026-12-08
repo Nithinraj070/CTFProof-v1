@@ -1,0 +1,24 @@
+---
+import Base from "./Base.astro";
+interface Props {
+  section: string;
+  title: string;
+  description: string;
+}
+const { section, title, description } = Astro.props;
+---
+<Base title={section} description={description}>
+  <section class="guide-hero">
+    <div class="frame">
+      <p class="kicker">{section}</p>
+      <h1>{title}</h1>
+      <p class="lead">{description}</p>
+    </div>
+  </section>
+  <div class="paper">
+    <div class="frame guide-grid">
+      <article class="prose"><slot /></article>
+      <aside class="guide-aside"><slot name="aside" /></aside>
+    </div>
+  </div>
+</Base>

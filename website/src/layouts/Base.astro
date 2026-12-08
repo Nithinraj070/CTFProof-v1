@@ -1,0 +1,60 @@
+---
+import "../styles/site.css";
+import { navigation, repository, route } from "../links";
+
+interface Props {
+  title: string;
+  description: string;
+}
+const { title, description } = Astro.props;
+const pageTitle = title + " · CTFProof";
+const canonical = new URL(Astro.url.pathname, Astro.site).href;
+const shareImage = new URL(route("social.png"), Astro.site).href;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1a1c1a" />
+    <meta name="description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CTFProof" />
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={shareImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="CTFProof. Release checks for challenge authors." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <title>{pageTitle}</title>
+    <link rel="icon" href={route("mark.svg")} type="image/svg+xml" />
+    <link rel="canonical" href={canonical} />
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="masthead">
+      <div class="frame mast-inner">
+        <a class="brand" href={route()} aria-label="CTFProof home">
+          <img src={route("mark.svg")} width="38" height="38" alt="" /> <span>CTFProof</span>
+        </a>
+        <nav aria-label="Main navigation">
+          {navigation.map(({href, label}) => <a href={href} aria-current={Astro.url.pathname === href ? "page" : undefined}>{label}</a>)}
+        </nav>
+        <a class="source" href={repository}>GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <main id="content" tabindex="-1"><slot /></main>
+    <footer>
+      <div class="frame footer-inner">
+        <div><a class="brand" href={route()}><img src={route("mark.svg")} width="32" height="32" alt="" /><span>CTFProof</span></a><p>Release checks for challenge authors.</p></div>
+        <div class="footer-links">
+          <a href={repository}>Source</a>
+          <a href={repository + "/blob/main/LICENSE"}>MIT licence</a>
+          <a href={repository + "/blob/main/THIRD_PARTY_NOTICES.md"}>Third-party notices</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
