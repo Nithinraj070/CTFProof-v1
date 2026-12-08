@@ -26,6 +26,12 @@ var ErrIncomplete = errors.New("validation is incomplete")
 
 const profileName = "capture-manifest-zip-v0.1"
 
+func emitProgress(progress func(string), code string) {
+	if progress != nil {
+		progress(code)
+	}
+}
+
 func fixedResourceLimits() report.ResourceLimits {
 	return report.ResourceLimits{
 		MaxTreeEntries: limits.MaxTreeEntries, MaxFiles: limits.MaxFiles, MaxDirectories: limits.MaxDirectories,
@@ -246,6 +252,11 @@ func ValidateWithPolicy(ctx context.Context, rootPath, policyPath string) Outcom
 }
 
 func validate(ctx context.Context, rootPath string, policyPath *string, hooks *testHooks) (out Outcome) {
+	return validateInternal(ctx, rootPath, policyPath, nil, nil, nil, hooks)
+}
+
+func validateInternal(ctx context.Context, rootPath string, policyPath *string, ownerPolicyInput []byte, discovery *Discovery, progress func(string), hooks *testHooks) (out Outcome) {
+	policyMode := policyPath != nil || ownerPolicyInput != nil
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -265,7 +276,7 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 		Archives:            []report.ArchiveResult{},
 		Findings:            make([]report.Finding, 0, 6),
 	}
-	if policyPath != nil {
+	if policyMode {
 		out.result.Profile = "capture-manifest-zip-exposure-v1"
 		out.result.Exposure = &report.ExposureSummary{
 			Rules:      exposure.MandatoryRuleIDs(),
@@ -306,17 +317,31 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 			return out
 		}
 	}
+	if ownerPolicyInput != nil {
+		if len(ownerPolicyInput) == 0 || uint64(len(ownerPolicyInput)) > limits.MaxManifestBytes {
+			addFinding(&out.result, "POLICY_UNAVAILABLE", "The owner policy could not be securely read within the policy size limit.")
+			return out
+		}
+		ownerPolicy = append([]byte(nil), ownerPolicyInput...)
+	}
 
+	emitProgress(progress, "inventory")
 	candidates, coverage, inventoryFindings, inventoryComplete := inventory(ctx, root, hooks)
 	out.result.Coverage = coverage
 	appendFindings(&out.result, inventoryFindings)
-	if policyPath != nil && out.result.Exposure != nil {
+	if policyMode && out.result.Exposure != nil {
 		out.result.Exposure.Discovered = coverage.FilesDiscovered
 		out.result.Exposure.Incomplete = coverage.FilesDiscovered
 	}
 	if hooks != nil && hooks.afterInventory != nil {
 		hooks.afterInventory()
 	}
+	if discovery != nil && !discovery.matchesInventory(root, candidates) {
+		addFinding(&out.result, "INVENTORY_STALE", "The source inventory changed after preview; rediscover and validate again.")
+		out.result.Coverage.UnknownFiles = coverage.FilesDiscovered
+		return out
+	}
+	emitProgress(progress, "snapshot")
 	captured := make([]securefs.CapturedFile, 0, len(candidates))
 	captureComplete := inventoryComplete
 	for _, name := range candidates {
@@ -346,6 +371,15 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 				addFinding(&out.result, "SOURCE_CAPTURE_FAILED", "A source changed or became inaccessible during capture.")
 			}
 			continue
+		}
+		if discovery != nil {
+			fp, exists := discovery.fingerprints[name]
+			if !exists || !fp.Equal(item.Fingerprint()) {
+				captureComplete = false
+				out.result.Coverage.RejectedFiles++
+				addFinding(&out.result, "INVENTORY_STALE", "A source file changed after preview; rediscover and validate again.")
+				continue
+			}
 		}
 		size := item.Size()
 		if size > limits.MaxFileBytes || out.result.Coverage.SourceBytes > limits.MaxSourceBytes-size {
@@ -391,7 +425,7 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 	var inspectionFindings []report.Finding
 	var inspectionComplete bool
 	var validatedScope *exposure.RootScan
-	if policyPath == nil {
+	if !policyMode {
 		inspectionCoverage, archiveResults, inspectionFindings, inspectionComplete = inspection.Inspect(ctx, snap, out.result.Coverage)
 	} else {
 		if !inventoryComplete || !captureComplete {
@@ -399,6 +433,7 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 			addFinding(&out.result, "POLICY_SCOPE_UNKNOWN", "Release scope could not be verified against an incomplete snapshot.")
 			return out
 		}
+		emitProgress(progress, "policy_content")
 		scope, err := exposure.InspectRootText(ctx, snap, ownerPolicy)
 		if err != nil {
 			out.result.Exposure.Incomplete = snap.FileCount()
@@ -420,14 +455,14 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 		out.result.Exposure.Findings = append(out.result.Exposure.Findings, scope.Findings()...)
 		out.result.Exposure.Exceptions = scope.Exceptions()
 		inspectionCoverage, archiveResults, inspectionFindings, inspectionComplete =
-			inspection.InspectScoped(ctx, snap, out.result.Coverage, scope, ownerPolicy, out.result.Exposure)
+			inspection.InspectScopedProgress(ctx, snap, out.result.Coverage, scope, ownerPolicy, out.result.Exposure, progress)
 	}
 	out.result.Coverage = inspectionCoverage
 	out.result.Archives = archiveResults
 	appendFindings(&out.result, inspectionFindings)
 	snapshotValid := snap.Verify()
 	complete := inventoryComplete && captureComplete && inspectionComplete && ctx.Err() == nil && time.Now().Before(deadline) && snapshotValid
-	if policyPath != nil && (out.result.Exposure == nil || !out.result.Exposure.DispositionRecordsComplete ||
+	if policyMode && (out.result.Exposure == nil || !out.result.Exposure.DispositionRecordsComplete ||
 		!out.result.Binding.SnapshotVerified || !out.result.Binding.PolicyVerified || !out.result.Binding.ScopeVerified ||
 		!out.result.Binding.RuleSetVerified) {
 		complete = false
@@ -442,9 +477,11 @@ func validate(ctx context.Context, rootPath string, policyPath *string, hooks *t
 	}
 	out.result.Coverage.Complete = complete
 	if complete {
+		emitProgress(progress, "report")
 		out.result.Status = report.StatusComplete
+		emitProgress(progress, "eligibility")
 		deriveResult(&out.result)
-		if policyPath != nil && !out.result.ReleaseEligible {
+		if policyMode && !out.result.ReleaseEligible {
 			return out
 		}
 		capability, sealErr := newBoundCapability(snap, out.result, validatedScope)

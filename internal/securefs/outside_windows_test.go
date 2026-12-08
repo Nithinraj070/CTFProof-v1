@@ -8,6 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestReadOutsideFileChecksRootAndByteLimit(t *testing.T) {
@@ -42,6 +45,122 @@ func TestReadOutsideFileChecksRootAndByteLimit(t *testing.T) {
 	if _, err := root.ReadOutsideFile(filepath.Join(base, "missing.yml"), 3); err == nil {
 		t.Fatal("missing owner file was accepted")
 	}
+}
+
+func TestMetadataIsHandleBoundAndOutsideNewFileDoesNotOverwrite(t *testing.T) {
+	base := t.TempDir()
+	if fsName := testFilesystemName(base); fsName != "NTFS" {
+		t.Skip("ACL verification requires NTFS")
+	}
+	rootPath := filepath.Join(base, "challenge")
+	if err := os.Mkdir(rootPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(rootPath, "source.txt")
+	if err := os.WriteFile(name, []byte("stable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	fp, err := r.Metadata("source.txt")
+	if err != nil || fp.Size() != 6 || !fp.Identity().Valid() {
+		t.Fatalf("metadata unavailable: %+v %v", fp, err)
+	}
+	captured, err := r.Capture("source.txt", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !captured.Fingerprint().Equal(fp) {
+		t.Fatal("metadata differs from captured handle")
+	}
+	out := filepath.Join(base, "report.json")
+	if err := r.WriteOutsideNewFile(out, []byte("complete")); err != nil {
+		t.Fatalf("create outside output: %v", err)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "complete" {
+		t.Fatalf("output mismatch: %v", err)
+	}
+	info, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetSecurityInfo(windows.Handle(info.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		info.Close()
+		t.Fatalf("read output DACL: %v", err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		info.Close()
+		t.Fatal(err)
+	}
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		info.Close()
+		t.Fatal(err)
+	}
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		info.Close()
+		t.Fatal(err)
+	}
+	if !privateOutputACLMatches(windows.Handle(info.Fd()), tokenUser.User.Sid, system) {
+		info.Close()
+		t.Fatal("created file ACL did not match the exact protected user+SYSTEM policy")
+	}
+	foundUser, foundSystem := false, false
+	if acl.AceCount != 2 {
+		info.Close()
+		t.Fatalf("output DACL contains %d ACEs; expected only owner and SYSTEM", acl.AceCount)
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			info.Close()
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		foundUser = foundUser || sid.Equals(tokenUser.User.Sid)
+		foundSystem = foundSystem || sid.Equals(system)
+	}
+	info.Close()
+	if !foundUser || !foundSystem {
+		t.Fatalf("restrictive output DACL missing user or SYSTEM principal")
+	}
+	ordinary, err := os.CreateTemp(base, "ordinary-acl-*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if privateOutputACLMatches(windows.Handle(ordinary.Fd()), tokenUser.User.Sid, system) {
+		ordinary.Close()
+		t.Fatal("ordinary inherited test-file ACL was accepted as the private output DACL")
+	}
+	ordinary.Close()
+	if err := r.WriteOutsideNewFile(filepath.Join(rootPath, "inside.json"), []byte("denied")); err == nil {
+		t.Fatal("output creation inside challenge root was accepted")
+	}
+	if err := r.WriteOutsideNewFile(out, []byte("overwrite")); err == nil {
+		t.Fatal("existing output was overwritten")
+	}
+}
+
+func testFilesystemName(path string) string {
+	volume := filepath.VolumeName(path) + `\`
+	units, err := windows.UTF16FromString(volume)
+	if err != nil {
+		return ""
+	}
+	var fsName [32]uint16
+	if err := windows.GetVolumeInformation(&units[0], nil, 0, nil, nil, nil, &fsName[0], uint32(len(fsName))); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(fsName[:])
 }
 
 func TestReadOutsideFileRejectsReparsePaths(t *testing.T) {

@@ -194,6 +194,16 @@ func pathRedactions(name string, policy Policy) uint32 {
 	return mask
 }
 
+// SafeSourceLocation applies policy-independent credential redaction before a
+// path is exposed by metadata-only discovery. Policy-derived redactions are
+// applied later by the trusted validation pipeline.
+func SafeSourceLocation(name string) string {
+	if !validCanonicalPath(name) {
+		return "[UNSAFE PATH]"
+	}
+	return sanitizedPath(name, credentialPathRedactions(name))
+}
+
 // Credential patterns are policy independent. The parent applies this mask
 // from its own names even when a worker omits the corresponding bits.
 func credentialPathRedactions(name string) uint32 {

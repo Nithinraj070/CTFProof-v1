@@ -27,13 +27,23 @@ func Inspect(ctx context.Context, snap snapshot.Snapshot, coverage report.Covera
 }
 
 func InspectScoped(ctx context.Context, snap snapshot.Snapshot, coverage report.Coverage, scope exposure.RootScan, policy []byte, summary *report.ExposureSummary) (report.Coverage, []report.ArchiveResult, []report.Finding, bool) {
+	return InspectScopedProgress(ctx, snap, coverage, scope, policy, summary, nil)
+}
+
+// InspectScopedProgress is equivalent to InspectScoped and reports only
+// phases at the point their corresponding work begins.
+func InspectScopedProgress(ctx context.Context, snap snapshot.Snapshot, coverage report.Coverage, scope exposure.RootScan, policy []byte, summary *report.ExposureSummary, progress func(string)) (report.Coverage, []report.ArchiveResult, []report.Finding, bool) {
 	if !scope.Verify(snap) || summary == nil {
 		return coverage, nil, []report.Finding{finding("POLICY_SCOPE_INVALID", "The exposure scope could not be verified.")}, false
 	}
-	return inspect(ctx, snap, coverage, &scope, policy, summary)
+	return inspectWithProgress(ctx, snap, coverage, &scope, policy, summary, progress)
 }
 
 func inspect(ctx context.Context, snap snapshot.Snapshot, coverage report.Coverage, scope *exposure.RootScan, policy []byte, summary *report.ExposureSummary) (report.Coverage, []report.ArchiveResult, []report.Finding, bool) {
+	return inspectWithProgress(ctx, snap, coverage, scope, policy, summary, nil)
+}
+
+func inspectWithProgress(ctx context.Context, snap snapshot.Snapshot, coverage report.Coverage, scope *exposure.RootScan, policy []byte, summary *report.ExposureSummary, progress func(string)) (report.Coverage, []report.ArchiveResult, []report.Finding, bool) {
 	findings := make([]report.Finding, 0, 4)
 	archives := make([]report.ArchiveResult, 0, 4)
 	entries, err := snap.Entries()
@@ -152,6 +162,13 @@ func inspect(ctx context.Context, snap snapshot.Snapshot, coverage report.Covera
 			if scope != nil {
 				content = &archive.ContentRequest{Policy: policy, Digest: policyDigest, SourceID: uint32(i + 1), Location: location, Allowance: archiveAllowance}
 			}
+			if progress != nil {
+				if content != nil {
+					progress("archives_content")
+				} else {
+					progress("archives")
+				}
+			}
 			result, members, ok := inspectArchive(ctx, location, data, &coverage, archiveOrdinal, content)
 			result.SourceID = uint32(i + 1)
 			result.ExposureDisposition = archiveDisposition(result.Status)
@@ -203,6 +220,9 @@ func inspect(ctx context.Context, snap snapshot.Snapshot, coverage report.Covera
 			}
 			coverage.FilesInspected++
 		case isRootManifest(name):
+			if progress != nil {
+				progress("manifest")
+			}
 			manifestCount++
 			coverage.ManifestDocuments++
 			if manifestCount > 1 {
@@ -225,6 +245,9 @@ func inspect(ctx context.Context, snap snapshot.Snapshot, coverage report.Covera
 				coverage.FilesInspected++
 			}
 		case isTextFile(name):
+			if progress != nil {
+				progress("content")
+			}
 			if !textBudget.TryReserve(uint64(len(data))) {
 				complete = false
 				coverage.RejectedFiles++
