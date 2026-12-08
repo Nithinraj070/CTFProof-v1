@@ -16,6 +16,8 @@ func TestAssetBoundary(t *testing.T) {
 	}{
 		{"asset", "GET", Origin + "/", "", "none", "", 0, 200},
 		{"runtime", "POST", Origin + "/wails/runtime", Origin, "same-origin", "", 3, 200},
+		{"runtime-without-fetch-metadata", "POST", Origin + "/wails/runtime", Origin, "", "", 3, 200},
+		{"contradictory-fetch-metadata", "POST", Origin + "/wails/runtime", Origin, "cross-site", "", 3, 403},
 		{"foreign-host", "GET", Origin + ".example/", "", "none", "", 0, 403},
 		{"foreign-origin", "POST", Origin + "/wails/runtime", "https://example.test", "cross-site", "", 3, 403},
 		{"missing-origin", "POST", Origin + "/wails/runtime", "", "", "", 3, 403},

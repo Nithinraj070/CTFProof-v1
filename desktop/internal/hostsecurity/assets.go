@@ -36,8 +36,11 @@ func Assets(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// The Windows WebView interceptor can omit Fetch Metadata.
+		// Always require the exact Origin and reject contradictory metadata.
+		site := r.Header.Get("Sec-Fetch-Site")
 		if r.Method != http.MethodPost || r.Header.Get("Origin") != Origin ||
-			r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+			(site != "" && site != "same-origin") {
 			http.Error(w, "Request denied.", http.StatusForbidden)
 			return
 		}
