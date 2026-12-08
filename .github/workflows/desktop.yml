@@ -1,0 +1,97 @@
+name: Windows Desktop CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'internal/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'vendor/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: Test and package Windows AMD64 Desktop
+    runs-on: windows-latest
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+      npm_config_fund: 'false'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Verify the existing offline CLI
+        shell: pwsh
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          go test -mod=vendor ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet -mod=vendor ./...
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop/frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Test frontend
+        working-directory: desktop/frontend
+        run: npm test
+
+      - name: Typecheck frontend
+        working-directory: desktop/frontend
+        run: npm run typecheck
+
+      - name: Build frontend
+        working-directory: desktop/frontend
+        run: npm run build
+
+      - name: Check Desktop Go
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          go test -mod=readonly -tags production ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet -mod=readonly -tags production ./...
+
+      - name: Build and verify Windows distribution
+        shell: pwsh
+        run: ./desktop/package.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ctfproof-desktop-distribution')
+
+      - name: Upload preview only
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: ctfproof-desktop-v2.0.0-windows-amd64-preview
+          path: ${{ runner.temp }}/ctfproof-desktop-distribution/*
+          include-hidden-files: false
+          if-no-files-found: error
+          retention-days: 7
