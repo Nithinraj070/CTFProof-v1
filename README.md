@@ -1,42 +1,43 @@
 # CTFProof
 
-**An offline-first Windows CLI for checking CTF challenge release material before distribution.**
+**Check the release material you intend to hand to players.**
 
-CTFProof helps challenge authors find known flags and credential-shaped material in the files they plan to give players. It validates a challenge manifest, checks supported ZIP archives, scans the explicitly declared player-facing scope, and reports findings without returning matched secret values.
+CTFProof is an offline-first Windows CLI for CTF challenge authors and release reviewers. It validates a challenge manifest and an explicit owner policy, inspects supported ZIP archives, and scans the declared player-facing text scope for documented flag and credential patterns. It reports redacted findings and whether inspection coverage is complete.
 
-CTFProof validates release inputs; it does not create or publish a player package.
+CTFProof validates release inputs. It does not build or publish a player package.
 
-## What V1 checks
+## Download for Windows
 
-- A root `challenge.yml` or `challenge.yaml` manifest with a non-empty `name`.
-- The exact file scope declared in an external owner-controlled `ctfproof.exposure/v1` policy.
-- Strict, single-disk classic ZIP archives using Stored or Deflate compression. ZIP64, encryption, unsupported methods, ambiguous layouts, links and unsafe paths are rejected. Members are inspected in memory; archives are not extracted.
-- Supported UTF-8 text at the root and inside selected ZIP archives. Unsupported selected content makes coverage incomplete.
-- Ten detector categories: exact declared flags, configured literal flag formats, structurally valid supported private keys, versioned GitHub and GitLab token formats, explicitly labeled AWS secret access-key values, generic credential assignments, database connection strings, credential-material paths and solution-material paths.
+Open the [GitHub Releases page](https://github.com/Nithinraj070/CTFProof-v1/releases). Download a Windows AMD64 executable or ZIP only when those assets are listed on a **published** release. Draft releases are not public downloads. If no binary asset is available, use the source-build instructions below.
 
-Exact declared flags and high-confidence supported credential matches are blockers. Format-shaped flags, generic assignments, database strings and suspicious paths are warnings. A path match alone is not proof of a secret. See the [approved policy](docs/phase-2.3-content-exposure-policy.md) for exact patterns and limitations.
+The ZIP distribution contains the executable, README, licence and third-party notices, the CLI guide, and the approved exposure policy documentation. The standalone executable is also attached separately.
 
-## Requirements and build
+### Verify the download
 
-V1 supports Windows. Go **1.27.4** was used for the V1 verification; the module declares Go 1.27.0. The complete vendor tree is included, so the build below does not need dependency downloads after you have obtained the source.
+Download SHA256SUMS.txt and the executable or ZIP from the same release. In PowerShell, calculate each file's digest:
 
-From a fresh checkout in PowerShell:
+~~~powershell
+Get-FileHash .\ctfproof-v1.1.0-windows-amd64.exe -Algorithm SHA256
+Get-FileHash .\ctfproof-v1.1.0-windows-amd64.zip -Algorithm SHA256
+~~~
 
-```powershell
-$env:GOTOOLCHAIN = 'local'
-$env:GOPROXY = 'off'
-$env:GOSUMDB = 'off'
-New-Item -ItemType Directory -Force bin | Out-Null
-go build -mod=vendor -o bin\ctfproof.exe .\cmd\ctfproof
-```
+Compare each Hash value with the matching filename in SHA256SUMS.txt. A matching digest checks that the file bytes match that checksum list. It does **not** independently establish who published either file. V1.1.0 binaries are not Authenticode-signed.
 
-## Validate a challenge
+### Extract and run
 
-Create an owner policy outside the challenge directory. List every captured file exactly once as player-facing or author-only. Declare the actual flags explicitly; CTFProof does not infer trusted flags from arbitrary YAML fields.
+Extract the ZIP to a directory you control, open PowerShell there, and run:
 
-A minimal policy shape is:
+~~~powershell
+.\ctfproof-v1.1.0-windows-amd64.exe validate --policy C:\path\to\release-policy.yml C:\path\to\challenge
+~~~
 
-```yaml
+CTFProof V1.1.0 distribution supports Windows AMD64 only. It does not claim Windows ARM64, Linux, or macOS support.
+
+## Prepare an owner policy
+
+The owner-controlled ctfproof.exposure/v1 policy must be stored outside the challenge directory. It defines which captured files are player-facing and which are author-only. Declare actual flags explicitly; CTFProof does not recursively infer trusted flags from arbitrary YAML fields.
+
+~~~yaml
 schema_version: ctfproof.exposure/v1
 player_paths:
   - challenge.yml
@@ -46,51 +47,66 @@ declared_flags:
   - value: "CTF{SYNTHETIC_EXAMPLE}"
 flag_formats: []
 exceptions: []
-```
+~~~
 
-Replace the example paths and synthetic flag with values for your own challenge. Do not put the policy in the challenge directory.
+Replace the sample paths and synthetic flag with values for your release. Do not commit real unreleased challenge flags or credentials.
 
-Run:
+## What V1 checks
 
-```powershell
-.\bin\ctfproof.exe validate --policy C:\path\to\release-policy.yml C:\path\to\challenge
-```
+CTFProof validates a root challenge.yml or challenge.yaml manifest, checks the exact scope declared by the owner policy, and accepts only strict single-disk classic ZIP archives using Stored or Deflate compression. Supported UTF-8 text is inspected at the root and inside selected ZIP members; archive members are not extracted.
 
-The command writes one JSON validation result to stdout. The schema and full field descriptions are in the [CLI guide](docs/cli.md).
+The ten detector categories are exact declared flags, configured literal flag formats, supported structurally valid private keys, versioned GitHub tokens, versioned GitLab tokens, explicitly labelled AWS secret access-key values, generic credential assignments, database connection strings, credential-material paths, and solution-material paths. Exact declared flags and high-confidence supported credential matches are blockers. Format-shaped flags, generic assignments, database strings, and path matches are warnings. A path match alone is not proof of exposure.
 
-| Exit code | Meaning |
+The result distinguishes coverage_complete from release_eligible. Complete coverage describes only the exact player-facing scope in the owner policy; it does not claim that the entire challenge directory was scanned. Eligibility also requires verified snapshot, policy, scope and rule-set bindings, all ten V1 detectors, at least one explicitly declared flag, and no blocker. An empty declared_flags list always leaves the release ineligible. Warnings alone do not prevent eligibility, while incomplete coverage always fails closed. Exceptions acknowledge findings; they never hide findings, lower severity, or alter coverage or eligibility. See the [approved exposure policy](docs/phase-2.3-content-exposure-policy.md) for rule details.
+
+## Build from source
+
+The repository includes the complete vendor tree. With Go 1.27.4 installed, build without downloading Go dependencies:
+
+~~~powershell
+$env:GOTOOLCHAIN = 'local'
+$env:GOPROXY = 'off'
+$env:GOSUMDB = 'off'
+New-Item -ItemType Directory -Force bin | Out-Null
+go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o bin\ctfproof.exe .\cmd\ctfproof
+~~~
+
+## Exit codes
+
+| Code | Meaning |
 | --- | --- |
-| `0` | Coverage is complete and no blocker was found. Warnings may remain. |
-| `1` | Coverage is complete, but at least one blocker was found. |
-| `2` | Validation failed or coverage is incomplete. |
+| 0 | Coverage is complete and no blocker was found. Warnings may remain; eligibility is reported separately. |
+| 1 | Coverage is complete, but at least one blocker was found. |
+| 2 | Invocation failed or coverage is incomplete. |
 
-Check `coverage_complete` and `release_eligible` separately. Complete coverage does not mean the release is eligible: eligibility also requires verified snapshot, policy, scope and rule-set bindings, the complete V1 detector set, at least one declared flag, and no blockers. Warnings alone do not prevent eligibility. An empty `declared_flags` list always leaves the release ineligible. Exceptions acknowledge findings; they do not hide them or alter severity, coverage or eligibility.
+Check coverage_complete and release_eligible separately. Warnings alone do not prevent eligibility. Incomplete coverage always fails closed.
 
-## Security model and limitations
+## Security model and limits
 
-CTFProof captures file bytes into an immutable snapshot before inspection. Trusted workers receive captured data; challenge content is never executed. Worker responses contain bounded redacted findings and validated counters rather than raw ZIP member text. The core performs no network validation or dependency installation, but workers inherit the current user token and the application does not enforce OS-level network denial.
+CTFProof captures files into an immutable snapshot before inspection and does not execute challenge content. Its parser workers receive captured data and return bounded, redacted results. The application has no network client, but it does not enforce OS-level network denial.
 
-The snapshot is not an atomic image of the whole directory: files added after enumeration may not be included. Windows Job Objects constrain parser workers, but the parent application has no hard process-wide memory cap, and synchronous filesystem/process-launch calls cannot always be interrupted. Pattern coverage is finite; CTFProof cannot prove that a release contains no secrets.
+Detection patterns are finite; CTFProof cannot prove a release contains no secrets. It does not scan binary media, nested archives, or Git history; validate credentials online; or use AI. Unsupported selected content, worker failure, cancellation, or exhausted limits makes coverage incomplete. The snapshot is not an atomic image of the whole directory; files added after enumeration may be omitted. Workers inherit the current user token, and the application does not enforce OS-level network denial. The parent process has no hard process-wide memory cap, and synchronous filesystem or process-launch calls may not be interruptible. There is no package writer or publication command.
 
-V1 does not scan binary media, nested archives or Git history; validate credentials online; or use AI. Unsupported selected content, worker failures and exhausted limits make coverage incomplete. There is no package writer or publication command.
+## Documentation
 
-## Documentation and development
+- [CLI guide, resource limits, and detailed security boundaries](docs/cli.md)
+- [Approved exposure policy and detector rules](docs/phase-2.3-content-exposure-policy.md)
+- [Synthetic fixture guidance](https://github.com/Nithinraj070/CTFProof-v1/blob/main/docs/pilot/04-synthetic-challenge-fixture-guide.md)
+- [Security threat model](https://github.com/Nithinraj070/CTFProof-v1/blob/main/docs/phase-0/08-security-threat-model.md)
+- [Release history](https://github.com/Nithinraj070/CTFProof-v1/releases)
+- [Third-party licence notices](THIRD_PARTY_NOTICES.md)
 
-- [CLI, resource limits and detailed security boundaries](docs/cli.md)
-- [Exposure policy and detector rules](docs/phase-2.3-content-exposure-policy.md)
-- [Synthetic fixture guidance](docs/pilot/04-synthetic-challenge-fixture-guide.md)
-- [Security threat model](docs/phase-0/08-security-threat-model.md)
-- [Engineering history](docs/phase-1/)
+## Development checks
 
-Run the Windows test suite and static checks with the vendored dependencies:
+On Windows, with Go 1.27.4 and the vendored dependencies:
 
-```powershell
+~~~powershell
 go test -mod=vendor ./...
 go vet -mod=vendor ./...
-```
+~~~
 
-Contributions should use synthetic flags and credential canaries only. Never submit real secrets or unreleased challenge flags. Use the repository issue tracker for questions and proposed changes.
+Use synthetic flags and credential canaries in tests. Never submit real secrets or unreleased challenge flags.
 
-## License
+## Licence
 
-First-party CTFProof material is MIT licensed; see [LICENSE](LICENSE). Third-party components keep their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+First-party CTFProof material is MIT licensed; see LICENSE. Third-party components retain their own terms; see THIRD_PARTY_NOTICES.md.

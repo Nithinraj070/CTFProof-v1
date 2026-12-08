@@ -1,0 +1,52 @@
+name: Windows CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Tests, vet, and Windows AMD64 build
+    runs-on: windows-latest
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: off
+      GOSUMDB: off
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go 1.27.4
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Run tests
+        shell: pwsh
+        run: go test -mod=vendor ./...
+
+      - name: Run vet
+        shell: pwsh
+        run: go vet -mod=vendor ./...
+
+      - name: Build Windows AMD64 CLI
+        shell: pwsh
+        run: |
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $output = Join-Path $env:RUNNER_TEMP 'ctfproof-ci.exe'
+          go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
+          if ($LASTEXITCODE -ne 0) { throw 'Windows AMD64 build failed.' }

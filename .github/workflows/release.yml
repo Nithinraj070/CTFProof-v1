@@ -1,0 +1,110 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Verify and package Windows assets
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: off
+      GOSUMDB: off
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out the exact tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify checked out commit
+        shell: pwsh
+        run: |
+          $tagCommit = git rev-parse --verify ("refs/tags/" + $env:RELEASE_TAG + "^{commit}")
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:GITHUB_SHA) { throw 'The tag does not resolve to the triggering release commit.' }
+          $headCommit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $headCommit -cne $tagCommit) { throw 'HEAD does not match the triggering release commit.' }
+
+      - name: Set up Go 1.27.4
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # actions/setup-go v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Run tests
+        shell: pwsh
+        run: go test -mod=vendor ./...
+
+      - name: Run vet
+        shell: pwsh
+        run: go vet -mod=vendor ./...
+
+      - name: Build Windows AMD64 executable
+        shell: pwsh
+        run: |
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $output = Join-Path $env:RUNNER_TEMP "ctfproof-$env:RELEASE_TAG-windows-amd64.exe"
+          go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o $output .\cmd\ctfproof
+          if ($LASTEXITCODE -ne 0) { throw 'Windows AMD64 release build failed.' }
+
+      - name: Package executable and checksums
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'ctfproof-release'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          $exeName = "ctfproof-$env:RELEASE_TAG-windows-amd64.exe"
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $exeName) -Destination (Join-Path $dist $exeName)
+          pwsh -NoProfile -File .github/scripts/package-release.ps1 -DistPath $dist
+          if ($LASTEXITCODE -ne 0) { throw 'Release packaging failed.' }
+
+      - name: Transfer release assets to publisher job
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # actions/upload-artifact v7.0.0
+        with:
+          name: ctfproof-release-assets
+          path: ${{ runner.temp }}\ctfproof-release\*
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
+
+  publish:
+    name: Create draft and attach assets
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out the exact tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download verified assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact v8.0.2
+        with:
+          name: ctfproof-release-assets
+          path: ${{ runner.temp }}\ctfproof-release
+
+      - name: Create draft and upload release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pwsh -NoProfile -File .github/scripts/create-draft-release.ps1 -DistPath (Join-Path $env:RUNNER_TEMP 'ctfproof-release')
