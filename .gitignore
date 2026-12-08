@@ -1,0 +1,39 @@
+# Bundled feasibility toolchain and local runtime state.
+/experiments/phase-1-feasibility/toolchain/
+**/__pycache__/
+**/.cache/
+**/.pytest_cache/
+**/GOCACHE/
+**/GOPATH/
+**/GOTMPDIR/
+**/*.py[cod]
+
+# Generated feasibility artifacts and scratch files.
+/experiments/phase-1-feasibility/0
+/experiments/phase-1-feasibility/1
+/experiments/phase-1-feasibility/results/artifacts/*.zip
+**/*.tmp
+**/*.temp
+**/*.swp
+**/*.swo
+
+# Local credentials and private keys.
+**/.env
+**/.env.*
+!**/.env.example
+**/*credentials*
+**/*_secret*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Build and test output.
+/bin/
+/ctfproof
+/ctfproof.exe
+**/coverage.out
+
+# Local review output.
+/review/
+/ctfproof-*-review*.zip
