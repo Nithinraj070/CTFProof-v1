@@ -1,0 +1,11 @@
+/bin/
+/frontend/dist/
+/frontend/node_modules/
+/frontend/.vite/
+/frontend/*.tsbuildinfo
+*.exe
+*.zip
+*.syso
+*.log
+.env
+.env.*

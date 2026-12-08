@@ -79,6 +79,70 @@ func (r *Root) Close() error {
 	return handleErr
 }
 
+// RootIdentity returns the pinned identity of the challenge root.
+func (r *Root) RootIdentity() (Identity, error) {
+	if r == nil || r.closed {
+		return Identity{}, ErrInaccessible
+	}
+	info, err := fileInfo(r.native)
+	if err != nil || !isDirectory(r.native, info) || !identityFrom(info).Equal(r.identity) {
+		return Identity{}, ErrChanged
+	}
+	return r.identity, nil
+}
+
+// Metadata opens a regular file relative to the retained root and reads only
+// handle metadata. It never reads the file's content.
+func (r *Root) Metadata(name string) (Fingerprint, error) {
+	if r == nil || r.closed || !ValidateRelativeName(name) {
+		return Fingerprint{}, ErrUnsafePath
+	}
+	parts := strings.Split(name, "/")
+	parent := r.native
+	opened := make([]windows.Handle, 0, len(parts)-1)
+	defer func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = windows.CloseHandle(opened[i])
+		}
+	}()
+	for _, component := range parts[:len(parts)-1] {
+		h, err := ntOpen(component, parent, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE|windows.SYNCHRONIZE,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT)
+		if err != nil {
+			return Fingerprint{}, ErrInaccessible
+		}
+		opened = append(opened, h)
+		info, err := fileInfo(h)
+		if err != nil || !isDirectory(h, info) {
+			if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				return Fingerprint{}, ErrReparsePoint
+			}
+			return Fingerprint{}, ErrChanged
+		}
+		parent = h
+	}
+	h, err := ntOpen(parts[len(parts)-1], parent, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT)
+	if err != nil {
+		return Fingerprint{}, ErrInaccessible
+	}
+	defer windows.CloseHandle(h)
+	info, err := fileInfo(h)
+	if err != nil || !isRegular(h, info) {
+		if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return Fingerprint{}, ErrReparsePoint
+		}
+		return Fingerprint{}, ErrChanged
+	}
+	id := identityFrom(info)
+	size := uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow)
+	if !id.Valid() || !id.SingleLink() {
+		return Fingerprint{}, ErrChanged
+	}
+	return Fingerprint{identity: id, size: size, writeTime: uint64(info.LastWriteTime.HighDateTime)<<32 | uint64(info.LastWriteTime.LowDateTime)}, nil
+}
+
 func (r *Root) ReadDir(name string, remaining uint64) ([]DirEntry, error) {
 	if r == nil || r.closed || !validDirName(name) {
 		return nil, ErrUnsafePath
@@ -316,7 +380,7 @@ func captureLeaf(parent windows.Handle, leaf, name string, maxBytes uint64) (cap
 	if !identity.SingleLink() {
 		return CapturedFile{}, ErrChanged
 	}
-	return newCapturedFile(name, data, identity), nil
+	return newCapturedFile(name, data, identity, Fingerprint{identity: identity, size: uint64(len(data)), writeTime: uint64(after.LastWriteTime.HighDateTime)<<32 | uint64(after.LastWriteTime.LowDateTime)}), nil
 }
 
 func openAbsoluteDirectory(path string) (windows.Handle, error) {

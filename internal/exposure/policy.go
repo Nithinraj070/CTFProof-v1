@@ -748,6 +748,10 @@ func validCanonicalPath(name string) bool {
 	return true
 }
 
+// ValidScopePath exposes the exact canonical path predicate to trusted local
+// callers that need to reject unsafe source locations before displaying them.
+func ValidScopePath(name string) bool { return validCanonicalPath(name) }
+
 func uniquePaths(player, author []string) bool {
 	seen := make([]string, 0, len(player)+len(author))
 	for _, group := range [][]string{player, author} {

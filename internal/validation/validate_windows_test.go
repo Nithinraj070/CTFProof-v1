@@ -432,6 +432,92 @@ func TestScopedCapabilityBindsPolicyScopeAndRuleSet(t *testing.T) {
 	}
 }
 
+func TestDiscoverIsMetadataOnlyAndValidationRejectsChangedInventory(t *testing.T) {
+	root := makeChallenge(t)
+	d := Discover(context.Background(), root)
+	if !d.Complete || len(d.Files) != 2 {
+		t.Fatalf("unexpected discovery completeness/file count: complete=%v files=%d", d.Complete, len(d.Files))
+	}
+	for _, f := range d.Files {
+		if f.Size == 0 {
+			t.Fatalf("metadata size not populated for %q", f.Path)
+		}
+	}
+	policy := []byte("schema_version: ctfproof.exposure/v1\nplayer_paths: [challenge.yml, README.md]\nauthor_only_paths: []\ndeclared_flags: [{value: \"FLAG{synthetic_owner_value}\"}]\nflag_formats: []\nexceptions: []\n")
+	var events []string
+	out := ValidateDiscovery(context.Background(), d, policy, func(code string) { events = append(events, code) })
+	if !out.Report().CoverageComplete {
+		t.Fatalf("unchanged discovery failed validation: %+v", out.Report())
+	}
+	if len(events) == 0 || events[0] != "inventory" {
+		t.Fatalf("progress events not emitted: %v", events)
+	}
+	wantEvents := []string{"inventory", "snapshot", "policy_content", "manifest", "report", "eligibility"}
+	if strings.Join(events, ",") != strings.Join(wantEvents, ",") {
+		t.Fatalf("unexpected progress phase sequence: %v", events)
+	}
+	// Same-size replacement is observably stale because the captured file ID
+	// differs from the preview fingerprint, even though byte counts match.
+	path := filepath.Join(root, "README.md")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, []byte("synthetic fixture\n"))
+	stale := ValidateDiscovery(context.Background(), d, policy, nil).Report()
+	if stale.CoverageComplete || stale.ReleaseEligible || !hasFinding(stale.Findings, "INVENTORY_STALE") {
+		t.Fatalf("replacement was not rejected: %+v", stale)
+	}
+}
+
+func TestDiscoveryMutationIsRejectedAndInvalidPreviewCannotValidate(t *testing.T) {
+	root := makeChallenge(t)
+	d := Discover(context.Background(), root)
+	if !d.Complete {
+		t.Fatal("fixture discovery incomplete")
+	}
+	d.Files[0].Size++
+	policy := []byte("schema_version: ctfproof.exposure/v1\nplayer_paths: [challenge.yml, README.md]\nauthor_only_paths: []\ndeclared_flags: [{value: \"FLAG{synthetic_owner_value}\"}]\nflag_formats: []\nexceptions: []\n")
+	report := ValidateDiscovery(context.Background(), d, policy, nil).Report()
+	if report.CoverageComplete || report.ReleaseEligible || !hasFinding(report.Findings, "INVENTORY_STALE") {
+		t.Fatalf("modified preview was accepted: %+v", report)
+	}
+}
+
+func TestDiscoveryRejectsMissingPolicyAndRootSubstitution(t *testing.T) {
+	root := makeChallenge(t)
+	d := Discover(context.Background(), root)
+	if !d.Complete {
+		t.Fatal("fixture discovery incomplete")
+	}
+	opened, err := securefs.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.MatchesRoot(opened) {
+		t.Fatal("discovery did not match its original root handle")
+	}
+	_ = opened.Close()
+	other := makeChallenge(t)
+	otherRoot, err := securefs.OpenRoot(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherRoot.Close()
+	if d.MatchesRoot(otherRoot) {
+		t.Fatal("discovery matched a substituted challenge root")
+	}
+	missing := ValidateDiscovery(context.Background(), d, nil, nil).Report()
+	if missing.CoverageComplete || missing.ReleaseEligible || !hasFinding(missing.Findings, "POLICY_UNAVAILABLE") {
+		t.Fatal("missing owner policy did not fail closed")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result := ValidateDiscovery(ctx, d, []byte("valid-shape-not-reached"), nil).Report()
+	if result.CoverageComplete || result.ReleaseEligible {
+		t.Fatal("cancelled discovery validation became complete")
+	}
+}
+
 func makeChallenge(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -445,6 +531,15 @@ func writeTestFile(t *testing.T, path string, data []byte) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatalf("write synthetic fixture: %v", err)
 	}
+}
+
+func hasFinding(findings []report.Finding, code string) bool {
+	for _, finding := range findings {
+		if finding.Code == code {
+			return true
+		}
+	}
+	return false
 }
 
 func makeTestZIP(t *testing.T, name string, data []byte) []byte {

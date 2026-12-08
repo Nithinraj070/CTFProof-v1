@@ -40,6 +40,18 @@ type Identity struct {
 	links  uint32
 }
 
+// Fingerprint contains handle-observed metadata used only to detect changes
+// between a desktop preview and subsequent capture.
+type Fingerprint struct {
+	identity  Identity
+	size      uint64
+	writeTime uint64
+}
+
+func (f Fingerprint) Size() uint64                 { return f.size }
+func (f Fingerprint) Identity() Identity           { return f.identity }
+func (f Fingerprint) Equal(other Fingerprint) bool { return f == other }
+
 func (i Identity) Valid() bool      { return i.volume != 0 && i.index != 0 && i.links != 0 }
 func (i Identity) SingleLink() bool { return i.Valid() && i.links == 1 }
 
@@ -62,21 +74,23 @@ func (i Identity) CanonicalBytes() [16]byte {
 }
 
 type CapturedFile struct {
-	name     string
-	data     []byte
-	digest   [32]byte
-	identity Identity
+	name        string
+	data        []byte
+	digest      [32]byte
+	identity    Identity
+	fingerprint Fingerprint
 }
 
-func newCapturedFile(name string, data []byte, identity Identity) CapturedFile {
-	return CapturedFile{name: name, data: data, digest: sha256.Sum256(data), identity: identity}
+func newCapturedFile(name string, data []byte, identity Identity, fingerprint Fingerprint) CapturedFile {
+	return CapturedFile{name: name, data: data, digest: sha256.Sum256(data), identity: identity, fingerprint: fingerprint}
 }
 
-func (c CapturedFile) Name() string       { return c.name }
-func (c CapturedFile) Bytes() []byte      { return append([]byte(nil), c.data...) }
-func (c CapturedFile) SHA256() [32]byte   { return c.digest }
-func (c CapturedFile) Identity() Identity { return c.identity }
-func (c CapturedFile) Size() uint64       { return uint64(len(c.data)) }
+func (c CapturedFile) Name() string             { return c.name }
+func (c CapturedFile) Bytes() []byte            { return append([]byte(nil), c.data...) }
+func (c CapturedFile) SHA256() [32]byte         { return c.digest }
+func (c CapturedFile) Identity() Identity       { return c.identity }
+func (c CapturedFile) Fingerprint() Fingerprint { return c.fingerprint }
+func (c CapturedFile) Size() uint64             { return uint64(len(c.data)) }
 
 func ValidateRelativeName(name string) bool {
 	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `:\\`) {
