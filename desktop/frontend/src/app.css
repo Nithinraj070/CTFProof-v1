@@ -211,12 +211,12 @@ input::placeholder { color:#65706a; }
 .finding p { color:#aeb2aa; font-size:10px; margin:5px 0; }
 .finding small { color:#8e9891; font-size:9px; word-break:break-word; }
 .empty-findings { color:#a0a69f; font-size:11px; padding:16px 8px; }
-.dispositions>div:not(.section-head) { display:grid; grid-template-columns:30px minmax(0,1fr) 150px; gap:9px; align-items:center; padding:8px; border-bottom:1px solid #292f30; }
+.dispositions>div:not(.section-head) { display:grid; grid-template-columns:minmax(78px,max-content) minmax(0,1fr) minmax(0,150px); gap:9px; align-items:center; padding:8px; border-bottom:1px solid #292f30; }
 .dispositions>div>b.disposition-tag { width:auto; min-width:78px; height:auto; display:inline-flex; justify-content:center; padding:5px 6px; color:#b4c7a7; border:1px solid #536750; font-size:7px; letter-spacing:.6px; }
 .disposition-tag.excluded { color:#ceb27f!important; border-color:#76613e!important; }
 .disposition-tag.unsupported,.disposition-tag.failed,.disposition-tag.incomplete { color:#e09a7c!important; border-color:#84523e!important; }
-.dispositions>div>span { color:#d1d2ca; font-size:10px; overflow:hidden; text-overflow:ellipsis; }
-.dispositions>div>small { color:#8e9891; font-size:8px; letter-spacing:.7px; }
+.dispositions>div>span { min-width:0; color:#d1d2ca; font-size:10px; overflow-wrap:anywhere; }
+.dispositions>div>small { min-width:0; color:#8e9891; font-size:8px; letter-spacing:.7px; overflow-wrap:anywhere; }
 .results-footer { display:flex; justify-content:space-between; align-items:center; gap:15px; border-top:1px solid #343a39; padding-top:14px; margin-top:24px; }
 .results-footer p { color:#8f9791; font-size:9px; margin:0; }
 .results-footer>div { display:flex; gap:8px; }
@@ -251,6 +251,8 @@ input::placeholder { color:#65706a; }
   .status-grid { gap:5px; }.status { padding:9px 7px; }.status b { font-size:12px; }.status span { font-size:8px; }
   .format-row { display:grid; grid-template-columns:repeat(2,1fr); }.format-row .remove { grid-column:2; justify-self:end; }
   .exception-row { display:grid; grid-template-columns:1fr 1fr; }.exception-row .remove { justify-self:end; }
+  .dispositions>div:not(.section-head) { grid-template-columns:minmax(78px,max-content) minmax(0,1fr); }
+  .dispositions>div>small { grid-column:2; }
   .bottom-bar { padding:10px 12px; font-size:7px; }
 }
 @media (max-height:480px) {
