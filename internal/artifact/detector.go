@@ -32,6 +32,10 @@ type Rules struct {
 	maxSpan int
 }
 
+// String and GoString keep owner-supplied flag material out of diagnostics.
+func (Rules) String() string   { return "artifact.Rules<redacted>" }
+func (Rules) GoString() string { return "artifact.Rules<redacted>" }
+
 func NewRules(exact []string, formats []LiteralFormat) (Rules, error) {
 	if len(exact)+len(formats) > MaxRuleCount {
 		return Rules{}, ErrInvalid

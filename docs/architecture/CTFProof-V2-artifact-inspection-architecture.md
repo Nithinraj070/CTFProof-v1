@@ -40,5 +40,6 @@ Use independent fields for coverage and eligibility, together with the exact dis
 
 - [Format profile matrix](CTFProof-V2-supported-format-matrix.md)
 - [V1 compatibility and milestones](CTFProof-V2-migration-and-milestones.md)
+- [V2 inspection policy input](CTFProof-V2-inspection-policy.md)
 - [Parser dependency audit](../research/CTFProof-V2-parser-library-audit.md)
 - [Current Desktop architecture](../../desktop/ARCHITECTURE.md)

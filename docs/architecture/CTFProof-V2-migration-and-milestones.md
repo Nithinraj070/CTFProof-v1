@@ -19,7 +19,7 @@ Intentional-artifact declarations initially record exact evidence and purpose on
 | 2 | Candidate text, archive, document, packet, image and static executable profiles each checkpointed with a stated parser revision, Windows tests, isolated handling where needed, measurements and limitations. Avoid additions whose licences or support assumptions are unverified. |
 | 3 | RAW strings partial profile and staged EWF/filesystem investigation. No disk mounting. Advance deeper support only after exact-version licence audit, isolation and supported-filesystem fixtures. |
 | 4 | Bounded recursion, explicit encrypted/opaque outcomes and aggregate fail-closed tests. Obtain separate approval for any credential handling or decryption. |
-| 5 | Manifest-optional versioned owner-policy workflow, explicit flag declaration, intentional-artifact evidence and migration tests. Keep V2 eligibility default-deny before review. |
+| 5 | Strict external `ctfproof.inspection/v2` parser and snapshot binding now exist as an internal foundation. Manifest-optional CLI/Desktop workflow, present-manifest integration, intentional-artifact evidence and migration tests remain outstanding. Keep V2 eligibility default-deny before review. |
 | 6 | Engine facts displayed in the Desktop client with format hierarchy, provenance and incomplete status. Fix disposition badge overlap and verify the existing style at supported window widths without changing PR #4. |
 | 7 | Regression corpus, fuzzing, package, notices, redaction and documentation verification. Record exactly which Windows targets and profiles passed. Prepare readiness report while keeping release and merge owner-controlled. |
 
