@@ -23,8 +23,17 @@ type Entry struct {
 	identity securefs.Identity
 }
 
-func (e Entry) Name() string                { return e.name }
-func (e Entry) Bytes() []byte               { return append([]byte(nil), e.data...) }
+func (e Entry) Name() string  { return e.name }
+func (e Entry) Bytes() []byte { return append([]byte(nil), e.data...) }
+
+// Prefix returns a copy of at most limit captured bytes for bounded format
+// identification. Mutating the returned slice cannot change snapshot data.
+func (e Entry) Prefix(limit uint64) []byte {
+	if limit > uint64(len(e.data)) {
+		limit = uint64(len(e.data))
+	}
+	return append([]byte(nil), e.data[:int(limit)]...)
+}
 func (e Entry) SHA256() [32]byte            { return e.digest }
 func (e Entry) Identity() securefs.Identity { return e.identity }
 func (e Entry) Size() uint64                { return uint64(len(e.data)) }
