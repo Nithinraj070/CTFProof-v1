@@ -24,6 +24,8 @@ The inactive V2 registry recognizes bounded format candidates only. The first te
 
 One local benchmark on Windows x64 with an Intel Core i9-13900H scanned a synthetic 1 MiB sequence of repeated prefixes with no suffix at about 1.84 ms/op and 2.39 MB allocated/op over the one-second Go benchmark. Allocated bytes are cumulative Go allocations, with no claim about peak memory or a production resource limit.
 
+An eight-second Go fuzz run on the worker response validator passed 195,077 mutated cases with four synthetic seeds. The campaign exercised the response parser under a simulated transport.
+
 ## Measuring coverage and detection
 
 For each profile publish the parser revision, exact accepted versions, required surfaces, exclusions, supported OS and isolation level. Count positive and negative synthetic cases by surface, encoding and location. Report match and false-positive counts together with malformed cases, bounded failure cases and deviations from expected dispositions. Capture byte counters, allocations, peak worker memory where available, elapsed and CPU time. Record the test host, fixture generator and seeds. Avoid inferring detection recall on arbitrary CTF content from synthetic tests.
