@@ -22,6 +22,12 @@ Evaluate a private AppContainer or LPAC token with zero network capabilities and
 
 Verify each security claim on supported Windows AMD64 versions. Tests must confirm that workers cannot open a synthetic parent-owned file, write to unintended paths, start a child, access loopback or external endpoints, or receive unintended handles. Verify startup, valid pipe round trip, malformed response, nonzero exit, crash, timeout, cancellation, budgets and rapid cleanup. Use controlled local test probes, never real secrets or targets. Some baseline OS resources remain accessible even in an application sandbox. Document actual residual access. Until these tests pass, an isolation model is a design. Protocol tests with a simulated transport do not validate Windows containment.
 
+## Windows feasibility evidence
+
+On Windows 11 26H2 x64, build 26300.10075, a synthetic worker probe derived a SID for an unregistered disposable profile. Process creation then returned ERROR_FILE_NOT_FOUND. A second, owner-approved probe created a temporary profile with zero network capabilities and added read/execute permission only to its purpose-built executable. The same-user synthetic-file control succeeded. The restricted launch returned ERROR_INVALID_ENVIRONMENT before the child started. Pipe access, file denial, child limits and network denial were therefore untested.
+
+Windows reported success deleting the profile. Independent ACL inspection found no remaining AppContainer ACE on the test executable. Exact restoration remained unverified because the DACL inheritance control flag differed. The probe stopped and the worker activation gate stayed closed. A verified launcher must show successful startup, access denials, clean exit, bounded lifetime and verifiable cleanup before it can run complex parsers. No published profile relies on this experiment.
+
 ## Residual limitations
 
 The snapshot is per-file, and preview metadata comparisons need not detect a same-size mutation with restored metadata. The packaged executable trust and operating-system integrity are prerequisites. Job Objects alone do not provide network or filesystem confinement. Reader caps and committed worker memory limits alone cannot establish total peak resident memory. Unknown encodings and uninspected surfaces can hide content. No detector can establish a credential's operational status offline.

@@ -18,6 +18,12 @@ Stage 0 planning inventory checked 2026-12-09. V1 currently inspects its support
 | Encrypted and opaque content | Supported wrapper signatures and validated encryption metadata. | Unavailable plaintext remains incomplete. Owner-supplied decryption is gated on credential lifetime and an approved isolation and key-handling design. | Stage 4 explicit disposition. Decryption remains separately gated. |
 | Other binaries and OSINT artifacts | Only reviewed local artifact profiles. Plain offline text follows the text profile. | No external fetches, execution, active validation or automatic transforms. Unknown files remain unsupported. | A registered profile and coverage evidence are required. |
 
+## Initial core measurements
+
+The inactive V2 registry recognizes bounded format candidates only. The first test corpus exercised signature/extension disagreement, ambiguous prefixes, immutable snapshot identity and candidate redaction. Windows Go 1.27.4 tests exercised exact embedded flags, matches split across reads, configured literal boundaries, strict UTF-8 failure, worker framing and shared budgets. These are core tests, with no activated V2 inspection profiles.
+
+One local benchmark on Windows x64 with an Intel Core i9-13900H scanned a synthetic 1 MiB sequence of repeated prefixes with no suffix at about 1.84 ms/op and 2.39 MB allocated/op over the one-second Go benchmark. Allocated bytes are cumulative Go allocations, with no claim about peak memory or a production resource limit.
+
 ## Measuring coverage and detection
 
 For each profile publish the parser revision, exact accepted versions, required surfaces, exclusions, supported OS and isolation level. Count positive and negative synthetic cases by surface, encoding and location. Report match and false-positive counts together with malformed cases, bounded failure cases and deviations from expected dispositions. Capture byte counters, allocations, peak worker memory where available, elapsed and CPU time. Record the test host, fixture generator and seeds. Avoid inferring detection recall on arbitrary CTF content from synthetic tests.
