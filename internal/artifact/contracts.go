@@ -496,7 +496,7 @@ func responseObjectKeys(kind string) []string {
 // ValidateWorkerResponse consumes one parent's prior reservation and rejects
 // the whole response if any field fails validation.
 func ValidateWorkerResponse(reader io.Reader, plan WorkPlan, payload []byte, allowance WorkerAllowance) (Result, error) {
-	result := Result{RegistryVersion: RegistryVersion, PolicyVersion: PolicySchemaV2, Profile: plan.Format(), HandlerVersion: plan.HandlerVersion(), Disposition: DispositionPartial, ReleaseEligible: false}
+	result := Result{registryVersion: RegistryVersion, policyVersion: PolicySchemaV2, profile: plan.Format(), handlerVersion: plan.HandlerVersion(), disposition: DispositionPartial}
 	if allowance.consumed == nil || allowance.planDigest != plan.requestDigest || !allowance.consumed.CompareAndSwap(false, true) {
 		return result, ErrProtocol
 	}
@@ -511,15 +511,17 @@ func ValidateWorkerResponse(reader io.Reader, plan WorkPlan, payload []byte, all
 }
 
 func validateWorkerResult(plan WorkPlan, payload []byte, worker workerResult, allowance WorkerAllowance) (Result, error) {
-	result := Result{RegistryVersion: RegistryVersion, PolicyVersion: PolicySchemaV2, Profile: plan.Format(), HandlerVersion: plan.HandlerVersion(), Disposition: DispositionPartial, ReleaseEligible: false}
+	result := Result{registryVersion: RegistryVersion, policyVersion: PolicySchemaV2, profile: plan.Format(), handlerVersion: plan.HandlerVersion(), disposition: DispositionPartial}
 	if !plan.Valid() || plan.VerifyPayload(payload) != nil || worker.RequestDigest != plan.RequestDigest() || worker.Protocol != ProtocolV1 ||
 		worker.Format != plan.Format() || worker.HandlerVersion != plan.HandlerVersion() || !worker.Complete || len(worker.Surfaces) != len(plan.spec.Surfaces) || len(worker.Findings) > MaxFindings ||
 		worker.ReportedInputBytes != plan.spec.ContentBytes || worker.ReportedInputBytes > allowance.maxInput || worker.ReportedOutputBytes > allowance.maxOutput || worker.ReportedItems > allowance.maxItems || uint64(len(worker.Findings)) > allowance.maxFindings ||
 		worker.ReportedInputBytes > math.MaxUint64-worker.ReportedOutputBytes || worker.ReportedInputBytes+worker.ReportedOutputBytes > MaxSourceBytes {
 		return result, ErrProtocol
 	}
-	result.SnapshotDigest = plan.SnapshotDigest()
-	result.ScopeDigest = plan.ScopeDigest()
+	result.snapshotDigest = plan.SnapshotDigest()
+	result.scopeDigest = plan.ScopeDigest()
+	result.policyDigest = plan.PolicyDigest()
+	result.sourceID = plan.SourceID()
 	validatedSurfaces := make([]SurfaceResult, 0, len(plan.spec.Surfaces))
 	validatedFindings := make([]Finding, 0, len(worker.Findings))
 	var input, output, items uint64
@@ -550,35 +552,108 @@ func validateWorkerResult(plan WorkPlan, payload []byte, worker workerResult, al
 			}
 		}
 		if !validSeverity || !validLocation || !validSurface {
-			return Result{RegistryVersion: RegistryVersion, PolicyVersion: PolicySchemaV2, Disposition: DispositionPartial, ReleaseEligible: false}, ErrProtocol
+			return Result{registryVersion: RegistryVersion, policyVersion: PolicySchemaV2, disposition: DispositionPartial}, ErrProtocol
 		}
 		finding.Evidence = "[REDACTED]"
 		validatedFindings = append(validatedFindings, finding)
 	}
-	result.Surfaces = validatedSurfaces
-	result.Findings = validatedFindings
-	result.InputBytes = input
-	result.OutputBytes = output
-	result.Items = items
-	result.Disposition = DispositionFullyInspected
-	result.CoverageComplete = true
-	result.ReleaseEligible = false
+	result.surfaces = validatedSurfaces
+	result.findings = validatedFindings
+	result.inputBytes = input
+	result.outputBytes = output
+	result.items = items
+	result.disposition = DispositionFullyInspected
+	result.coverageComplete = true
+	result.releaseEligible = false
+	result.validated = true
 	return result, nil
 }
 
 type Result struct {
-	RegistryVersion  string
-	PolicyVersion    string
-	SnapshotDigest   [32]byte
-	ScopeDigest      [32]byte
-	Profile          Format
-	HandlerVersion   string
-	Disposition      Disposition
-	CoverageComplete bool
-	ReleaseEligible  bool
-	Surfaces         []SurfaceResult
-	Findings         []Finding
-	InputBytes       uint64
-	OutputBytes      uint64
-	Items            uint64
+	registryVersion  string
+	policyVersion    string
+	snapshotDigest   [32]byte
+	scopeDigest      [32]byte
+	policyDigest     [32]byte
+	sourceID         uint32
+	profile          Format
+	handlerVersion   string
+	disposition      Disposition
+	coverageComplete bool
+	releaseEligible  bool
+	surfaces         []SurfaceResult
+	findings         []Finding
+	inputBytes       uint64
+	outputBytes      uint64
+	items            uint64
+	validated        bool
+}
+
+// Validated is true only for a complete response accepted by the parent-side
+// protocol validator. The zero value and external struct literals cannot set
+// this private capability bit.
+func (r Result) Validated() bool {
+	return r.validated && r.coverageComplete && r.disposition == DispositionFullyInspected && r.sourceID != 0 &&
+		!zeroDigest(r.snapshotDigest) && !zeroDigest(r.scopeDigest) && !zeroDigest(r.policyDigest)
+}
+func (r Result) Registry() string { return r.registryVersion }
+func (r Result) Policy() string   { return r.policyVersion }
+func (r Result) SnapshotDigest() [32]byte {
+	if !r.Validated() {
+		return [32]byte{}
+	}
+	return r.snapshotDigest
+}
+func (r Result) ScopeDigest() [32]byte {
+	if !r.Validated() {
+		return [32]byte{}
+	}
+	return r.scopeDigest
+}
+func (r Result) PolicyDigest() [32]byte {
+	if !r.Validated() {
+		return [32]byte{}
+	}
+	return r.policyDigest
+}
+func (r Result) SourceID() uint32 {
+	if !r.Validated() {
+		return 0
+	}
+	return r.sourceID
+}
+func (r Result) Format() Format  { return r.profile }
+func (r Result) Handler() string { return r.handlerVersion }
+func (r Result) Disposition() Disposition {
+	if !r.Validated() {
+		return DispositionPartial
+	}
+	return r.disposition
+}
+func (r Result) CoverageComplete() bool          { return r.Validated() }
+func (r Result) ReleaseEligible() bool           { return r.Validated() && r.releaseEligible }
+func (r Result) SurfaceResults() []SurfaceResult { return append([]SurfaceResult(nil), r.surfaces...) }
+func (r Result) Findings() []Finding             { return append([]Finding(nil), r.findings...) }
+func (r Result) InputBytes() uint64              { return r.inputBytes }
+func (r Result) OutputBytes() uint64             { return r.outputBytes }
+func (r Result) Items() uint64                   { return r.items }
+func (r Result) String() string                  { return "artifact.Result<validated-redacted>" }
+func (r Result) GoString() string                { return r.String() }
+
+func (r Result) MarshalJSON() ([]byte, error) {
+	type safeResult struct {
+		RegistryVersion  string          `json:"registry_version"`
+		PolicyVersion    string          `json:"policy_version"`
+		Profile          Format          `json:"profile"`
+		HandlerVersion   string          `json:"handler_version"`
+		Disposition      Disposition     `json:"disposition"`
+		CoverageComplete bool            `json:"coverage_complete"`
+		ReleaseEligible  bool            `json:"release_eligible"`
+		Surfaces         []SurfaceResult `json:"surfaces"`
+		Findings         []Finding       `json:"findings"`
+		InputBytes       uint64          `json:"input_bytes"`
+		OutputBytes      uint64          `json:"output_bytes"`
+		Items            uint64          `json:"items"`
+	}
+	return json.Marshal(safeResult{r.registryVersion, r.policyVersion, r.profile, r.handlerVersion, r.Disposition(), r.CoverageComplete(), r.ReleaseEligible(), r.SurfaceResults(), r.Findings(), r.inputBytes, r.outputBytes, r.items})
 }

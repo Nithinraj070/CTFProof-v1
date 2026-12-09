@@ -257,7 +257,7 @@ func TestPlanPayloadAndWorkerProtocolFailClosed(t *testing.T) {
 		ReportedInputBytes: uint64(len(payload)), ReportedOutputBytes: uint64(len(payload)), ReportedItems: 1, Complete: true}
 	frame := encodeWireForTest(t, base)
 	result, err := ValidateWorkerResponse(bytes.NewReader(frame), plan, payload, allowance)
-	if err != nil || !result.CoverageComplete || result.ReleaseEligible || len(result.Findings) != 1 || result.Findings[0].Evidence != "[REDACTED]" {
+	if err != nil || !result.CoverageComplete() || result.ReleaseEligible() || len(result.Findings()) != 1 || result.Findings()[0].Evidence != "[REDACTED]" || !result.Validated() {
 		t.Fatal("validated worker response did not produce redacted analysis-only coverage")
 	}
 	raw, _ := json.Marshal(result)
@@ -306,7 +306,7 @@ func TestWorkerProtocolRejectsTamperingAndBudgetClaims(t *testing.T) {
 				frame = appendRawJSONKey(t, frame, `"evidence":"SECRET_CANARY"`)
 			}
 			result, err := ValidateWorkerResponse(bytes.NewReader(frame), plan, payload, newAllowance())
-			if !errors.Is(err, ErrProtocol) || result.CoverageComplete || result.ReleaseEligible || len(result.Findings) != 0 || len(result.Surfaces) != 0 {
+			if !errors.Is(err, ErrProtocol) || result.CoverageComplete() || result.ReleaseEligible() || len(result.Findings()) != 0 || len(result.SurfaceResults()) != 0 || result.Validated() {
 				t.Fatal("tampered response did not fail closed without partial output")
 			}
 		})

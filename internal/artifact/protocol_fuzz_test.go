@@ -50,19 +50,19 @@ func FuzzWorkerFrameFailsClosed(f *testing.F) {
 			t.Fatal(err)
 		}
 		result, err := ValidateWorkerResponse(bytes.NewReader(prefixFrame(body)), plan, payload, allowance)
-		if result.ReleaseEligible {
+		if result.ReleaseEligible() {
 			t.Fatal("inactive work became release-eligible")
 		}
 		if err != nil {
-			if result.CoverageComplete || len(result.Surfaces) != 0 || len(result.Findings) != 0 {
+			if result.CoverageComplete() || len(result.SurfaceResults()) != 0 || len(result.Findings()) != 0 || result.Validated() {
 				t.Fatal("invalid frame exposed coverage evidence")
 			}
 			return
 		}
-		if !result.CoverageComplete || len(result.Surfaces) != 1 || result.Surfaces[0].SurfaceID != "decoded-text" {
+		if !result.CoverageComplete() || len(result.SurfaceResults()) != 1 || result.SurfaceResults()[0].SurfaceID != "decoded-text" || !result.Validated() {
 			t.Fatal("accepted frame lacked the promised surface")
 		}
-		for _, finding := range result.Findings {
+		for _, finding := range result.Findings() {
 			if finding.Evidence != "[REDACTED]" || finding.SourceID != 1 {
 				t.Fatal("accepted finding disclosed evidence or substituted a source")
 			}

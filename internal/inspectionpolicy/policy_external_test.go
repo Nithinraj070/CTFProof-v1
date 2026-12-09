@@ -18,4 +18,8 @@ func TestExternalCallerCannotForgePolicyOrBoundScope(t *testing.T) {
 	if _, ok := bound.Resolve(1); ok {
 		t.Fatal("zero-value scope resolved a source identifier")
 	}
+	var coverage inspectionpolicy.Coverage
+	if coverage.Complete() || coverage.ReleaseEligible() || coverage.Records() != nil {
+		t.Fatal("zero-value coverage granted a clean or eligible result")
+	}
 }
