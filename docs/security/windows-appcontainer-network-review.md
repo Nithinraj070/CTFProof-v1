@@ -4,7 +4,7 @@ Date: 2026-12-10
 
 Branch: `codex/format-aware-inspection`
 
-Reviewed base commit: `0bcc628ac0c69c7346687b804be3945c88e43cfc` (plus the local synthetic DNS and exemption-query changes described in this update).
+Reviewed base commit: `6b898ca5b17a6ddfc8bf945e23a661f3511fc5a6` (plus the cleanup-error propagation changes described in this update).
 
 This review records the Windows-specific evidence collected while evaluating the parser-worker boundary. It is an engineering review of the current implementation, not an external audit or security certification. The worker remains diagnostic-only, and parser activation remains disabled.
 
@@ -12,13 +12,14 @@ This review records the Windows-specific evidence collected while evaluating the
 
 - Windows 10 Home Single Language, version 26H2, AMD64, build 26300.10248.
 - Go 1.27.5, Windows/AMD64.
-- Focused command: with `CTFPROOF_ENABLE_APPCONTAINER_TESTS=1`, `go test -mod=vendor -timeout=120s ./internal/parserworker -run '^TestWindowsAppContainerFilesystemAndChildProcessBoundaries$' -count=1 -v` — process exited 0. The test passed as a diagnostic, while proving that required network-denial behavior fails on this host.
+- Focused commands: with `CTFPROOF_ENABLE_APPCONTAINER_TESTS=1`, `go test -mod=vendor -timeout=240s ./internal/parserworker -run '^(TestCloseWorkerHandlesSurfacesEveryCleanupFailure|TestWindowsAppContainerWorkerLaunchVerifiesTokenAndJob|TestWindowsAppContainerFilesystemAndChildProcessBoundaries|TestWindowsAppContainerFailuresTerminateAndCleanUp)$' -count=1 -v` — process exited 0. These tests passed as diagnostics, while proving that required network-denial behavior fails on this host.
 - Full regression: `go test -mod=vendor -timeout=240s ./...` — passed all packages.
-- Static analysis: `go vet -mod=vendor ./...` — passed after replacing unsafe pointer arithmetic in the exemption-list cleanup helper with bounded `unsafe.Slice` indexing.
+- Static analysis: `go vet -mod=vendor ./...` — passed after replacing unsafe pointer arithmetic in the exemption-list cleanup helper with bounded `unsafe.Slice` indexing and surfacing launcher cleanup errors.
 - Build: `go build -mod=vendor ./...` — passed.
 - Bounded protocol fuzz: `go test -mod=vendor ./internal/parserworker -run '^$' -fuzz '^FuzzReadResponse$' -fuzztime=5s` — passed 44,350 executions (the fuzz runner ended after approximately 6.5 seconds).
 - All Go commands used `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOSUMDB=off`, and a task-specific temporary `GOCACHE`/`GOPATH`, so dependencies were not downloaded.
-- The AppContainer test built and ran only the synthetic worker from `internal/parserworker/testdata/isolationprobe`; it used a disposable current-user profile and a temporary DACL on that test executable, then restored and verified the changed descriptor state and deleted the profile. No external network endpoint or challenge executable was used.
+- The AppContainer tests built and ran only the synthetic worker from `internal/parserworker/testdata/isolationprobe`; they used disposable current-user profiles and temporary DACLs on synthetic executables, then restored and verified changed descriptor state and deleted the profiles. No external network endpoint or challenge executable was used.
+- `TestCloseWorkerHandlesSurfacesEveryCleanupFailure` injected two synthetic handle-close failures and verified both remain observable. This is a unit test of the cleanup helper, not injection into the Windows `CloseHandle` API.
 - No challenge executable, production parser, or external network endpoint was used.
 
 ## Network diagnosis
@@ -52,7 +53,7 @@ Microsoft documents that AppContainer capabilities govern network access and tha
 | Filesystem restrictions | **TESTED, LIMITED** — synthetic protected file read, protected directory enumeration, and unauthorized write attempts were denied in the integration probe. This does not prove all filesystem or registry access is denied. |
 | Child process restriction | **TESTED** — synthetic child creation failed with Windows error 1816 under the configured active-process limit. |
 | Job Object limits | **TESTED** — memory, process-count, CPU, kill-on-close, timeout, crash and cancellation paths have existing integration evidence. Those controls are not a substitute for network isolation. |
-| IPC and failure behavior | **PARTIAL** — malformed response, crash, timeout and cancellation are covered. Token-verification, Job assignment, pipe creation/read/write and parent-termination/orphan failure injection are not all covered. |
+| IPC and failure behavior | **PARTIAL** — malformed response, crash, timeout, cancellation, CPU/memory limit termination, and startup failure are covered. A deterministic helper test injects multiple close failures and checks they are surfaced. Token-verification, Job assignment, pipe creation/read/write, OS cleanup failure, and parent-termination/orphan failure injection remain unverified. |
 | Profile and ACL cleanup | **PARTIAL** — owned temporary profiles and synthetic DACL restoration are tested. SACL reading was unavailable to the test token, and deliberate cleanup/restoration failure injection is absent. |
 | Worker executable identity | **NOT VERIFIED** — configuration checks an absolute path and expected basename, but the launcher does not pin an expected digest/signature or prove a protected installation root. A mutable worker path is not an acceptable trust anchor. |
 | DLL and dependency loading | **NOT VERIFIED** — the process has an explicit executable path and a system working directory, but a production deployment layout and controlled DLL-loading policy have not been established or tested. |

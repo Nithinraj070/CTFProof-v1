@@ -88,21 +88,30 @@ func (m *appContainerProfileManager) createOwnedProfileLocked() error {
 			deleteErr := deleteAppContainerProfile(name)
 			if deleteErr != nil && !errors.Is(deleteErr, errProfileMissing) {
 				m.name, m.sid, m.owned = name, sid, true
-				return fmt.Errorf("profile verification failed and cleanup failed: %w", deleteErr)
+				return errors.Join(fmt.Errorf("derive AppContainer SID: %w", err), fmt.Errorf("delete newly created AppContainer profile: %w", deleteErr))
 			}
-			_ = windows.FreeSid(sid)
-			return errors.New("new AppContainer profile SID could not be independently derived")
+			freeErr := windows.FreeSid(sid)
+			return errors.Join(fmt.Errorf("derive AppContainer SID: %w", err), freeErr)
 		}
 		equal := sid.String() == derived.String()
-		_ = windows.FreeSid(derived)
+		freeDerivedErr := windows.FreeSid(derived)
+		if freeDerivedErr != nil {
+			deleteErr := deleteAppContainerProfile(name)
+			if deleteErr != nil && !errors.Is(deleteErr, errProfileMissing) {
+				m.name, m.sid, m.owned = name, sid, true
+				return errors.Join(fmt.Errorf("free independently derived AppContainer SID: %w", freeDerivedErr), fmt.Errorf("profile cleanup after SID verification failed: %w", deleteErr))
+			}
+			freeErr := windows.FreeSid(sid)
+			return errors.Join(fmt.Errorf("free independently derived AppContainer SID: %w", freeDerivedErr), freeErr)
+		}
 		if !equal {
 			deleteErr := deleteAppContainerProfile(name)
 			if deleteErr != nil && !errors.Is(deleteErr, errProfileMissing) {
 				m.name, m.sid, m.owned = name, sid, true
-				return fmt.Errorf("profile SID mismatch and cleanup failed: %w", deleteErr)
+				return errors.Join(errors.New("created AppContainer profile SID did not match independent derivation"), fmt.Errorf("delete mismatched AppContainer profile: %w", deleteErr))
 			}
-			_ = windows.FreeSid(sid)
-			return errors.New("created AppContainer profile SID did not match independent derivation")
+			freeErr := windows.FreeSid(sid)
+			return errors.Join(errors.New("created AppContainer profile SID did not match independent derivation"), freeErr)
 		}
 		m.name, m.sid, m.owned = name, sid, true
 		return nil

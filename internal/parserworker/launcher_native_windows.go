@@ -62,6 +62,11 @@ type workerResponse struct {
 	err      error
 }
 
+type workerStderr struct {
+	data []byte
+	err  error
+}
+
 func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *appContainerProfileLease, lifecycle *Lifecycle) (result LaunchResult, retErr error) {
 	job, err := createConfiguredWorkerJob()
 	if err != nil {
@@ -72,19 +77,15 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 		var returned uint32
 		if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 			uintptr(unsafe.Pointer(&metrics)), uint32(unsafe.Sizeof(metrics)), &returned); err != nil {
-			if retErr == nil {
-				retErr = fmt.Errorf("query worker Job Object peak memory: %w", err)
-			}
+			retErr = errors.Join(retErr, fmt.Errorf("query worker Job Object peak memory: %w", err))
 		} else if returned < uint32(unsafe.Sizeof(metrics)) {
-			if retErr == nil {
-				retErr = errors.New("worker Job Object peak memory information is truncated")
-			}
+			retErr = errors.Join(retErr, errors.New("worker Job Object peak memory information is truncated"))
 		} else {
 			result.PeakJobMemoryBytes = uint64(metrics.PeakJobMemoryUsed)
 			result.PeakProcessMemoryBytes = uint64(metrics.PeakProcessMemoryUsed)
 		}
-		if err := windows.CloseHandle(job); err != nil && retErr == nil {
-			retErr = fmt.Errorf("close worker Job Object: %w", err)
+		if err := windows.CloseHandle(job); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close worker Job Object: %w", err))
 		}
 	}()
 	if err := lifecycle.Advance(StateJobConfigured); err != nil {
@@ -96,12 +97,8 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 		return result, err
 	}
 	defer func() {
-		for _, handle := range []windows.Handle{pipes.stdinParent, pipes.stdinChild, pipes.stdoutParent, pipes.stdoutChild, pipes.stderrParent, pipes.stderrChild} {
-			if handle != 0 {
-				if err := windows.CloseHandle(handle); err != nil && retErr == nil {
-					retErr = fmt.Errorf("close worker IPC handle: %w", err)
-				}
-			}
+		if err := closeWorkerHandles([]windows.Handle{pipes.stdinParent, pipes.stdinChild, pipes.stdoutParent, pipes.stdoutChild, pipes.stderrParent, pipes.stderrChild}, windows.CloseHandle); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close worker IPC handles: %w", err))
 		}
 	}()
 
@@ -165,25 +162,22 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 		if processAlive && !processExited {
 			terminateErr := windows.TerminateJobObject(job, workerTerminateExitCode)
 			if terminateErr != nil {
-				if err := windows.TerminateProcess(processInfo.Process, workerTerminateExitCode); err != nil && retErr == nil {
-					retErr = fmt.Errorf("terminate failed worker process: %w", err)
+				if err := windows.TerminateProcess(processInfo.Process, workerTerminateExitCode); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("terminate failed worker process: %w", err))
 				}
 			}
 			wait, err := windows.WaitForSingleObject(processInfo.Process, 5000)
-			if err != nil || wait != windows.WAIT_OBJECT_0 {
-				if retErr == nil {
-					retErr = errors.New("failed worker process did not terminate during cleanup")
-				}
+			if err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("wait for terminated worker during cleanup: %w", err))
+			} else if wait != windows.WAIT_OBJECT_0 {
+				retErr = errors.Join(retErr, errors.New("failed worker process did not terminate during cleanup"))
+			} else {
+				processExited = true
 			}
-			processExited = true
 		}
 		if processAlive {
-			for _, handle := range []windows.Handle{processInfo.Thread, processInfo.Process} {
-				if handle != 0 {
-					if err := windows.CloseHandle(handle); err != nil && retErr == nil {
-						retErr = fmt.Errorf("close worker process handle: %w", err)
-					}
-				}
+			if err := closeWorkerHandles([]windows.Handle{processInfo.Thread, processInfo.Process}, windows.CloseHandle); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("close worker process handles: %w", err))
 			}
 			processAlive = false
 		}
@@ -233,15 +227,20 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 	if stdinFile == nil || stdoutFile == nil || stderrFile == nil {
 		files := []*os.File{stdinFile, stdoutFile, stderrFile}
 		handles := []*windows.Handle{&pipes.stdinParent, &pipes.stdoutParent, &pipes.stderrParent}
+		var cleanupErr error
 		for i, file := range files {
 			if file != nil {
-				_ = file.Close()
+				if err := file.Close(); err != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("close parent IPC file wrapper: %w", err))
+				}
 			} else if *handles[i] != 0 {
-				_ = windows.CloseHandle(*handles[i])
+				if err := windows.CloseHandle(*handles[i]); err != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("close parent IPC handle: %w", err))
+				}
 			}
 			*handles[i] = 0
 		}
-		return result, errors.New("create parent IPC file wrappers")
+		return result, errors.Join(errors.New("create parent IPC file wrappers"), cleanupErr)
 	}
 	pipes.stdinParent, pipes.stdoutParent, pipes.stderrParent = 0, 0, 0
 	var stdinCloseOnce sync.Once
@@ -251,12 +250,12 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 		return stdinCloseErr
 	}
 	defer func() {
-		if err := closeStdin(); err != nil && retErr == nil {
-			retErr = fmt.Errorf("close worker stdin: %w", err)
+		if err := closeStdin(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close worker stdin: %w", err))
 		}
 		for _, file := range []*os.File{stdoutFile, stderrFile} {
-			if err := file.Close(); err != nil && retErr == nil {
-				retErr = fmt.Errorf("close parent IPC stream: %w", err)
+			if err := file.Close(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("close parent IPC stream: %w", err))
 			}
 		}
 	}()
@@ -278,10 +277,10 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 		response, err := ReadResponse(stdoutFile, config.Expected)
 		responseDone <- workerResponse{response: response, err: err}
 	}()
-	stderrDone := make(chan []byte, 1)
+	stderrDone := make(chan workerStderr, 1)
 	go func() {
-		data, _ := io.ReadAll(io.LimitReader(stderrFile, workerStderrLimit+1))
-		stderrDone <- data
+		data, err := io.ReadAll(io.LimitReader(stderrFile, workerStderrLimit+1))
+		stderrDone <- workerStderr{data: data, err: err}
 	}()
 
 	var writeErr error
@@ -317,7 +316,13 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 	}
 	select {
 	case stderr := <-stderrDone:
-		if len(stderr) != 0 {
+		if stderr.err != nil {
+			return result, fmt.Errorf("read worker stderr: %w", stderr.err)
+		}
+		if len(stderr.data) > workerStderrLimit {
+			return result, errors.New("worker stderr exceeded its bounded diagnostic allowance")
+		}
+		if len(stderr.data) != 0 {
 			return result, ErrInvalid
 		}
 	case <-ctx.Done():
@@ -372,31 +377,37 @@ func appContainerEnvironment(sid *windows.SID, windowsDir string) ([]uint16, err
 func createWorkerPipes() (workerPipes, error) {
 	var pipes workerPipes
 	attributes := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
-	closeAll := func() {
-		for _, h := range []windows.Handle{pipes.stdinParent, pipes.stdinChild, pipes.stdoutParent, pipes.stdoutChild, pipes.stderrParent, pipes.stderrChild} {
-			if h != 0 {
-				_ = windows.CloseHandle(h)
-			}
-		}
+	closeAll := func() error {
+		return closeWorkerHandles([]windows.Handle{pipes.stdinParent, pipes.stdinChild, pipes.stdoutParent, pipes.stdoutChild, pipes.stderrParent, pipes.stderrChild}, windows.CloseHandle)
 	}
 	if err := windows.CreatePipe(&pipes.stdinChild, &pipes.stdinParent, &attributes, 0); err != nil {
 		return workerPipes{}, err
 	}
 	if err := windows.CreatePipe(&pipes.stdoutParent, &pipes.stdoutChild, &attributes, 0); err != nil {
-		closeAll()
-		return workerPipes{}, err
+		return workerPipes{}, errors.Join(err, closeAll())
 	}
 	if err := windows.CreatePipe(&pipes.stderrParent, &pipes.stderrChild, &attributes, 0); err != nil {
-		closeAll()
-		return workerPipes{}, err
+		return workerPipes{}, errors.Join(err, closeAll())
 	}
 	for _, parentHandle := range []windows.Handle{pipes.stdinParent, pipes.stdoutParent, pipes.stderrParent} {
 		if err := windows.SetHandleInformation(parentHandle, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
-			closeAll()
-			return workerPipes{}, err
+			return workerPipes{}, errors.Join(err, closeAll())
 		}
 	}
 	return pipes, nil
+}
+
+func closeWorkerHandles(handles []windows.Handle, closeHandle func(windows.Handle) error) error {
+	var closeErr error
+	for _, handle := range handles {
+		if handle == 0 {
+			continue
+		}
+		if err := closeHandle(handle); err != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("handle %d: %w", handle, err))
+		}
+	}
+	return closeErr
 }
 
 func createConfiguredWorkerJob() (windows.Handle, error) {
@@ -405,7 +416,9 @@ func createConfiguredWorkerJob() (windows.Handle, error) {
 		return 0, err
 	}
 	cleanup := func(err error) (windows.Handle, error) {
-		_ = windows.CloseHandle(job)
+		if closeErr := windows.CloseHandle(job); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close unconfigured worker Job Object: %w", closeErr))
+		}
 		return 0, err
 	}
 	userTicks := workerUserCPUTimeLimit.Nanoseconds() / 100

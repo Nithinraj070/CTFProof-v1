@@ -28,6 +28,29 @@ var (
 	procHeapFree                              = windows.NewLazySystemDLL("kernel32.dll").NewProc("HeapFree")
 )
 
+func TestCloseWorkerHandlesSurfacesEveryCleanupFailure(t *testing.T) {
+	firstFailure := errors.New("synthetic first close failure")
+	secondFailure := errors.New("synthetic second close failure")
+	var closed []windows.Handle
+	err := closeWorkerHandles([]windows.Handle{1, 0, 2, 3}, func(handle windows.Handle) error {
+		closed = append(closed, handle)
+		switch handle {
+		case 2:
+			return firstFailure
+		case 3:
+			return secondFailure
+		default:
+			return nil
+		}
+	})
+	if !errors.Is(err, firstFailure) || !errors.Is(err, secondFailure) {
+		t.Fatalf("cleanup failures were not both retained: %v", err)
+	}
+	if len(closed) != 3 || closed[0] != 1 || closed[1] != 2 || closed[2] != 3 {
+		t.Fatalf("unexpected handle cleanup attempts: %v", closed)
+	}
+}
+
 func TestWindowsAppContainerWorkerLaunchVerifiesTokenAndJob(t *testing.T) {
 	requireAppContainerProbe(t)
 	goExe := filepath.Join(runtime.GOROOT(), "bin", "go.exe")

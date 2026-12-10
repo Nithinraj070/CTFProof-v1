@@ -4,6 +4,7 @@ package parserworker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -21,20 +22,24 @@ func launchWithProfileManager(ctx context.Context, config LaunchConfig, manager 
 	var lease *appContainerProfileLease
 	defer func() {
 		if lease != nil {
-			if err := lease.Release(); err != nil && launchErr == nil {
-				launchErr = fmt.Errorf("release AppContainer profile lease: %w", err)
+			if err := lease.Release(); err != nil {
+				launchErr = errors.Join(launchErr, fmt.Errorf("release AppContainer profile lease: %w", err))
 			}
 		}
 		if manager != nil && closeManager {
-			if err := manager.Close(); err != nil && launchErr == nil {
-				launchErr = fmt.Errorf("clean up owned AppContainer profile: %w", err)
+			if err := manager.Close(); err != nil {
+				launchErr = errors.Join(launchErr, fmt.Errorf("clean up owned AppContainer profile: %w", err))
 			}
 		}
 		if lifecycle.State() != StateFailed && lifecycle.State() != StateExited {
-			_ = lifecycle.Advance(StateFailed)
+			if err := lifecycle.Advance(StateFailed); err != nil {
+				launchErr = errors.Join(launchErr, fmt.Errorf("record failed worker lifecycle: %w", err))
+			}
 		}
 		if lifecycle.State() == StateFailed || lifecycle.State() == StateExited {
-			_ = lifecycle.Advance(StateCleanupComplete)
+			if err := lifecycle.Advance(StateCleanupComplete); err != nil {
+				launchErr = errors.Join(launchErr, fmt.Errorf("record worker cleanup completion: %w", err))
+			}
 		}
 		result.State = lifecycle.State()
 	}()
