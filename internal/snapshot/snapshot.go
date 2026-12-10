@@ -3,6 +3,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -25,6 +26,10 @@ type Entry struct {
 
 func (e Entry) Name() string  { return e.name }
 func (e Entry) Bytes() []byte { return append([]byte(nil), e.data...) }
+
+// Reader returns a read-only cursor over immutable captured bytes without
+// making another full-size copy of the entry.
+func (e Entry) Reader() *bytes.Reader { return bytes.NewReader(e.data) }
 
 // Prefix returns a copy of at most limit captured bytes for bounded format
 // identification. Mutating the returned slice cannot change snapshot data.

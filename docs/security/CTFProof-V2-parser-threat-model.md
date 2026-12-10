@@ -26,6 +26,8 @@ Verify each security claim on supported Windows AMD64 versions. Tests must confi
 
 On Windows 11 26H2 x64, build 26300.10075, a synthetic worker probe derived a SID for an unregistered disposable profile. Process creation then returned ERROR_FILE_NOT_FOUND. A second, owner-approved probe created a temporary profile with zero network capabilities and added read/execute permission only to its purpose-built executable. The same-user synthetic-file control succeeded. The restricted launch returned ERROR_INVALID_ENVIRONMENT before the child started. Pipe access, file denial, child limits and network denial were therefore untested.
 
+The retained probe record does not identify the exact Windows process-creation API or a more specific launch substep than process creation. The failure cause is therefore not established beyond `ERROR_INVALID_ENVIRONMENT` before child startup; do not infer that profile creation, executable ACL access, token construction or Job Object setup was the root cause. A later cleanup check found no remaining AppContainer ACE but did not verify restoration of the DACL inheritance control flag. The probe must not be repeated until that cleanup state is independently resolved.
+
 Windows reported success deleting the profile. Independent ACL inspection found no remaining AppContainer ACE on the test executable. Exact restoration remained unverified because the DACL inheritance control flag differed. The probe stopped and the worker activation gate stayed closed. A verified launcher must show successful startup, access denials, clean exit, bounded lifetime and verifiable cleanup before it can run complex parsers. No published profile relies on this experiment.
 
 ## Residual limitations

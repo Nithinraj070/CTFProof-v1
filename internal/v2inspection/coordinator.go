@@ -1,6 +1,6 @@
 // Package v2inspection contains the parent-owned V2 orchestration boundary.
-// The current coordinator performs bounded preflight only. No parser profile
-// is activated until its OS isolation requirements are verified.
+// It scans captured bytes for declared literals but keeps all format-specific
+// parser profiles inactive until their OS isolation requirements are verified.
 package v2inspection
 
 import (
@@ -97,12 +97,14 @@ func (s ProfileStatus) ReasonCode() string                { return s.reasonCode 
 type SourceStatus struct {
 	sourceID    uint32
 	disposition inspectionpolicy.Disposition
+	rawBytes    artifact.Disposition
 	candidates  []artifact.Candidate
 	profiles    []ProfileStatus
 }
 
 func (s SourceStatus) SourceID() uint32                          { return s.sourceID }
 func (s SourceStatus) Disposition() inspectionpolicy.Disposition { return s.disposition }
+func (s SourceStatus) RawByteDisposition() artifact.Disposition  { return s.rawBytes }
 func (s SourceStatus) Candidates() []artifact.Candidate {
 	return append([]artifact.Candidate(nil), s.candidates...)
 }
@@ -116,10 +118,26 @@ type Report struct {
 	policyDigest     [32]byte
 	scopeDigest      [32]byte
 	sources          []SourceStatus
+	findings         []ReportedFinding
+	rawBytesComplete bool
 	coverageComplete bool
 	detectionRun     bool
 	releaseEligible  bool
 	valid            bool
+}
+
+// ReportedFinding contains parent-mapped provenance and redacted evidence.
+// It never contains the matched owner flag value.
+type ReportedFinding struct {
+	SourceID   uint32              `json:"source_id"`
+	SurfaceID  string              `json:"surface_id"`
+	Handler    string              `json:"handler"`
+	RuleID     string              `json:"rule_id"`
+	Severity   string              `json:"severity"`
+	Offset     uint64              `json:"offset"`
+	Length     uint32              `json:"length"`
+	OffsetKind artifact.OffsetKind `json:"offset_kind"`
+	Evidence   string              `json:"evidence"`
 }
 
 func (Report) String() string   { return "v2inspection.Report<redacted>" }
@@ -154,9 +172,11 @@ func (r Report) Sources() []SourceStatus {
 	}
 	return out
 }
-func (r Report) CoverageComplete() bool { return r.valid && r.coverageComplete }
-func (r Report) DetectionRun() bool     { return r.valid && r.detectionRun }
-func (r Report) ReleaseEligible() bool  { return r.valid && r.releaseEligible }
+func (r Report) CoverageComplete() bool      { return r.valid && r.coverageComplete }
+func (r Report) DetectionRun() bool          { return r.valid && r.detectionRun }
+func (r Report) ReleaseEligible() bool       { return r.valid && r.releaseEligible }
+func (r Report) RawByteScanComplete() bool   { return r.valid && r.rawBytesComplete }
+func (r Report) Findings() []ReportedFinding { return append([]ReportedFinding(nil), r.findings...) }
 
 func (r Report) MarshalJSON() ([]byte, error) {
 	type safeProfile struct {
@@ -167,22 +187,25 @@ func (r Report) MarshalJSON() ([]byte, error) {
 	type safeSource struct {
 		SourceID    uint32                       `json:"source_id"`
 		Disposition inspectionpolicy.Disposition `json:"disposition"`
+		RawBytes    artifact.Disposition         `json:"raw_byte_scan"`
 		Candidates  []artifact.Candidate         `json:"candidates"`
 		Profiles    []safeProfile                `json:"profiles"`
 	}
 	type safeReport struct {
-		Schema           string       `json:"schema"`
-		Sources          []safeSource `json:"sources"`
-		CoverageComplete bool         `json:"coverage_complete"`
-		DetectionRun     bool         `json:"detection_run"`
-		ReleaseEligible  bool         `json:"release_eligible"`
+		Schema           string            `json:"schema"`
+		Sources          []safeSource      `json:"sources"`
+		CoverageComplete bool              `json:"coverage_complete"`
+		RawBytesComplete bool              `json:"raw_byte_scan_complete"`
+		DetectionRun     bool              `json:"detection_run"`
+		ReleaseEligible  bool              `json:"release_eligible"`
+		Findings         []ReportedFinding `json:"findings"`
 	}
 	if !r.valid {
 		return json.Marshal(safeReport{Schema: "ctfproof.report/v2"})
 	}
-	result := safeReport{Schema: "ctfproof.report/v2", CoverageComplete: r.CoverageComplete(), DetectionRun: r.DetectionRun(), ReleaseEligible: r.ReleaseEligible(), Sources: make([]safeSource, len(r.sources))}
+	result := safeReport{Schema: "ctfproof.report/v2", CoverageComplete: r.CoverageComplete(), RawBytesComplete: r.RawByteScanComplete(), DetectionRun: r.DetectionRun(), ReleaseEligible: r.ReleaseEligible(), Findings: r.Findings(), Sources: make([]safeSource, len(r.sources))}
 	for i, source := range r.sources {
-		entry := safeSource{SourceID: source.sourceID, Disposition: source.disposition, Candidates: append([]artifact.Candidate(nil), source.candidates...), Profiles: make([]safeProfile, len(source.profiles))}
+		entry := safeSource{SourceID: source.sourceID, Disposition: source.disposition, RawBytes: source.rawBytes, Candidates: append([]artifact.Candidate(nil), source.candidates...), Profiles: make([]safeProfile, len(source.profiles))}
 		for j, profile := range source.profiles {
 			entry.Profiles[j] = safeProfile{Version: profile.version, Disposition: profile.disposition, ReasonCode: profile.reasonCode}
 		}
@@ -191,10 +214,10 @@ func (r Report) MarshalJSON() ([]byte, error) {
 	return json.Marshal(result)
 }
 
-// Inspect verifies and binds all inputs, then performs bounded format
-// identification only. Since no profile is currently active, every selected
-// player-facing profile remains not_inspected or unsupported. Detection and
-// eligibility remain false rather than treating absent worker results as clean.
+// Inspect verifies and binds all inputs, identifies bounded format candidates,
+// and scans player-facing captured bytes for exact declared literals. Since no
+// format profile is active, this raw-byte pass never implies format coverage or
+// release eligibility.
 func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy, bound inspectionpolicy.Bound, snap snapshot.Snapshot) (Report, error) {
 	report := Report{}
 	if ctx == nil || !snap.Verify() {
@@ -208,7 +231,8 @@ func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy
 	if err != nil || boundPolicyDigest != policyDigest || !bound.Verify(snap) {
 		return report, ErrIncomplete
 	}
-	if _, err := policy.DetectorRules(); err != nil {
+	rules, err := policy.DetectorRules()
+	if err != nil {
 		return report, ErrIncomplete
 	}
 	if snap.FileCount() == 0 || snap.FileCount() > 1000 {
@@ -252,6 +276,13 @@ func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy
 		if err := ctx.Err(); err != nil {
 			return report, ErrIncomplete
 		}
+		source, ok := bound.Resolve(uint32(i + 1))
+		if !ok {
+			return report, ErrIncomplete
+		}
+		if source.Disposition() != inspectionpolicy.DispositionPlayerFacing {
+			continue
+		}
 		if budget.ChargeItem(1) != nil {
 			return report, ErrIncomplete
 		}
@@ -259,9 +290,10 @@ func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy
 		if entry.Size() < prefixBytes {
 			prefixBytes = entry.Size()
 		}
-		if budget.ChargeInput(prefixBytes) != nil {
-			return report, ErrIncomplete
-		}
+		// Candidate identification uses a fixed 512-byte prefix per source and
+		// the shared item cap. The aggregate input-byte budget is charged once
+		// for the subsequent full raw-byte scan, avoiding double-counting those
+		// already captured bytes while keeping prefix work independently bounded.
 		prefix := entry.Prefix(prefixBytes)
 		if uint64(len(prefix)) != prefixBytes {
 			return report, ErrIncomplete
@@ -280,8 +312,9 @@ func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy
 		if !ok {
 			return Report{}, ErrIncomplete
 		}
-		status := SourceStatus{sourceID: sourceID, disposition: source.Disposition(), candidates: candidatesByID[sourceID]}
+		status := SourceStatus{sourceID: sourceID, disposition: source.Disposition(), rawBytes: artifact.DispositionExcluded, candidates: candidatesByID[sourceID]}
 		if source.Disposition() == inspectionpolicy.DispositionPlayerFacing {
+			status.rawBytes = artifact.DispositionNotInspected
 			for _, version := range source.Profiles() {
 				registration, exists := registered[version]
 				profile, profileExists := profileIDs[version]
@@ -317,15 +350,68 @@ func (c Coordinator) Inspect(ctx context.Context, policy inspectionpolicy.Policy
 	// A policy with no player-facing profile has no inspection evidence. Do not
 	// let the empty-outcome case appear complete by vacuous truth.
 	report.coverageComplete = len(profilesOutcomes) > 0 && coverage.Complete()
-	// No V2 handlers are activated, and default eligibility is intentionally closed.
-	report.detectionRun = false
+	// Independently scan every declared player-facing source in raw bytes. This
+	// can find literal flags but does not count as format-specific inspection.
+	report.rawBytesComplete = false
+	for _, status := range report.sources {
+		if status.disposition == inspectionpolicy.DispositionPlayerFacing {
+			report.rawBytesComplete = true
+			report.detectionRun = true
+			break
+		}
+	}
+	for index := range report.sources {
+		status := &report.sources[index]
+		if status.disposition != inspectionpolicy.DispositionPlayerFacing {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			report.rawBytesComplete = false
+			return incompleteReport(report), ErrIncomplete
+		}
+		if int(status.sourceID) > len(entries) {
+			report.rawBytesComplete = false
+			return incompleteReport(report), ErrIncomplete
+		}
+		descriptor := artifact.StreamDescriptor{SourceID: status.sourceID, StreamID: 1, Format: artifact.FormatRawBytes,
+			HandlerVersion: artifact.RawByteScannerVersion, SurfaceID: "raw-byte-literals", OffsetKind: artifact.OffsetSourceBytes}
+		scanned, scanErr := artifact.ScanBytes(ctx, entries[status.sourceID-1].Reader(), descriptor, rules, budget)
+		status.rawBytes = scanned.Disposition
+		for _, finding := range scanned.Findings {
+			if finding.SourceID != status.sourceID || finding.RuleID != "FLAG-EXACT-DECLARED" || finding.Severity != "BLOCKER" ||
+				finding.Evidence != "[REDACTED]" || finding.OffsetKind != artifact.OffsetSourceBytes || finding.Offset > entries[status.sourceID-1].Size() ||
+				uint64(finding.Length) > entries[status.sourceID-1].Size()-finding.Offset {
+				report.rawBytesComplete = false
+				return incompleteReport(report), ErrIncomplete
+			}
+			report.findings = append(report.findings, ReportedFinding{SourceID: status.sourceID, SurfaceID: finding.SurfaceID,
+				Handler: artifact.RawByteScannerVersion, RuleID: finding.RuleID, Severity: finding.Severity, Offset: finding.Offset,
+				Length: finding.Length, OffsetKind: finding.OffsetKind, Evidence: "[REDACTED]"})
+		}
+		if scanErr != nil || !scanned.CoverageComplete {
+			report.rawBytesComplete = false
+			if scanned.Disposition == artifact.DispositionNotInspected {
+				status.rawBytes = artifact.DispositionFailed
+			}
+			for later := index + 1; later < len(report.sources); later++ {
+				if report.sources[later].disposition == inspectionpolicy.DispositionPlayerFacing {
+					report.sources[later].rawBytes = artifact.DispositionNotInspected
+				}
+			}
+			return incompleteReport(report), ErrIncomplete
+		}
+	}
+	// Raw-byte scanning is a separate content surface. Since no format-specific
+	// handlers are active, it never makes the declared-format coverage complete.
+	report.coverageComplete = false
+	// No V2 format handler is activated, so release eligibility stays closed.
 	report.releaseEligible = false
 	return report, nil
 }
 
 func incompleteReport(report Report) Report {
 	report.coverageComplete = false
-	report.detectionRun = false
+	report.rawBytesComplete = false
 	report.releaseEligible = false
 	return report
 }

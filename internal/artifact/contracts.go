@@ -81,7 +81,7 @@ type StreamDescriptor struct {
 
 func (d StreamDescriptor) validate() error {
 	if d.SourceID == 0 || d.StreamID == 0 || !knownFormat(d.Format) || !safeID.MatchString(d.HandlerVersion) ||
-		!safeID.MatchString(d.SurfaceID) || d.OffsetKind != OffsetDecodedUTF8Bytes ||
+		!safeID.MatchString(d.SurfaceID) || (d.OffsetKind != OffsetDecodedUTF8Bytes && d.OffsetKind != OffsetSourceBytes) ||
 		(d.ParentID != 0 && d.ParentID == d.SourceID) {
 		return ErrInvalid
 	}
@@ -90,7 +90,7 @@ func (d StreamDescriptor) validate() error {
 
 func knownFormat(format Format) bool {
 	switch format {
-	case FormatText, FormatZIP, FormatTAR, FormatGZIP, FormatPCAP, FormatPCAPNG, FormatPDF, FormatOOXML, FormatPNG, FormatJPEG, FormatGIF, FormatPE, FormatELF, FormatMachO, FormatEWF:
+	case FormatText, FormatRawBytes, FormatZIP, FormatTAR, FormatGZIP, FormatPCAP, FormatPCAPNG, FormatPDF, FormatOOXML, FormatPNG, FormatJPEG, FormatGIF, FormatPE, FormatELF, FormatMachO, FormatEWF:
 		return true
 	default:
 		return false
