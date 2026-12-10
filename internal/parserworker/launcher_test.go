@@ -1,7 +1,6 @@
 package parserworker
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,7 +9,7 @@ import (
 func TestLaunchConfigRequiresTrustedExecutableShapeAndFixedIsolation(t *testing.T) {
 	request := workerRequest(t, DiagnosticHandler, DiagnosticVersion, DiagnosticFormat)
 	valid := LaunchConfig{WorkerExecutable: `C:\Program Files\CTFProof\ctfproof-parser-worker.exe`,
-		IsolationProfile: RequiredIsolationProfile, Request: request, Deadline: 5 * time.Second}
+		IsolationProfile: RequiredIsolationProfile, Request: request, Expected: workerExpected(request), Deadline: 5 * time.Second}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -31,19 +30,15 @@ func TestLaunchConfigRequiresTrustedExecutableShapeAndFixedIsolation(t *testing.
 	}
 }
 
-func TestLauncherFailsClosedWithoutStartingProcess(t *testing.T) {
-	request := workerRequest(t, DiagnosticHandler, DiagnosticVersion, DiagnosticFormat)
-	config := LaunchConfig{WorkerExecutable: `C:\Program Files\CTFProof\ctfproof-parser-worker.exe`,
-		IsolationProfile: RequiredIsolationProfile, Request: request, Deadline: time.Second}
-	result, err := NewLauncher().Launch(context.Background(), config)
-	if !errors.Is(err, ErrWorkerUnavailable) || result.State != StateAppContainerUnavailable {
-		t.Fatalf("launcher did not fail closed: state=%d err=%v", result.State, err)
-	}
-}
-
 func TestLifecycleRejectsSkippingVerificationStages(t *testing.T) {
 	var lifecycle Lifecycle
 	if err := lifecycle.Advance(StateConfigValidated); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.Advance(StateProfileReady); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.Advance(StateJobConfigured); err != nil {
 		t.Fatal(err)
 	}
 	if err := lifecycle.Advance(StateProcessCreatedSuspended); err != nil {

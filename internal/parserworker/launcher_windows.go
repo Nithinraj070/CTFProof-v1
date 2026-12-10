@@ -2,27 +2,68 @@
 
 package parserworker
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"time"
+)
 
 type windowsLauncher struct{}
 
 func NewLauncher() Launcher { return windowsLauncher{} }
 
-// Launch remains closed until the disposable ACL restoration exercise and
-// real AppContainer verification have passed. It performs no profile, ACL,
-// process, or system-security mutation and never starts an unrestricted child.
 func (windowsLauncher) Launch(ctx context.Context, config LaunchConfig) (LaunchResult, error) {
+	return launchWithProfileManager(ctx, config, newAppContainerProfileManager(), true)
+}
+
+func launchWithProfileManager(ctx context.Context, config LaunchConfig, manager *appContainerProfileManager, closeManager bool) (result LaunchResult, launchErr error) {
 	var lifecycle Lifecycle
+	var lease *appContainerProfileLease
+	defer func() {
+		if lease != nil {
+			if err := lease.Release(); err != nil && launchErr == nil {
+				launchErr = fmt.Errorf("release AppContainer profile lease: %w", err)
+			}
+		}
+		if manager != nil && closeManager {
+			if err := manager.Close(); err != nil && launchErr == nil {
+				launchErr = fmt.Errorf("clean up owned AppContainer profile: %w", err)
+			}
+		}
+		if lifecycle.State() != StateFailed && lifecycle.State() != StateExited {
+			_ = lifecycle.Advance(StateFailed)
+		}
+		if lifecycle.State() == StateFailed || lifecycle.State() == StateExited {
+			_ = lifecycle.Advance(StateCleanupComplete)
+		}
+		result.State = lifecycle.State()
+	}()
+
 	if ctx == nil || config.Validate() != nil {
-		_ = lifecycle.Advance(StateFailed)
-		return LaunchResult{State: lifecycle.State()}, ErrInvalidLaunchConfig
+		return result, ErrInvalidLaunchConfig
 	}
 	if err := ctx.Err(); err != nil {
-		_ = lifecycle.Advance(StateFailed)
-		return LaunchResult{State: lifecycle.State()}, ErrIncomplete
+		return result, ErrIncomplete
 	}
-	if lifecycle.Advance(StateConfigValidated) != nil || lifecycle.Advance(StateAppContainerUnavailable) != nil {
-		return LaunchResult{State: StateFailed}, ErrInvalidLaunchConfig
+	if err := lifecycle.Advance(StateConfigValidated); err != nil {
+		return result, err
 	}
-	return LaunchResult{State: lifecycle.State()}, ErrWorkerUnavailable
+	lease, launchErr = manager.Acquire()
+	if launchErr != nil {
+		return result, launchErr
+	}
+	if err := lifecycle.Advance(StateProfileReady); err != nil {
+		return result, err
+	}
+	deadline := time.Now().Add(config.Deadline)
+	launchCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	result, launchErr = runAppContainerRequest(launchCtx, config, lease, &lifecycle)
+	if launchErr != nil {
+		return result, launchErr
+	}
+	if result.Response.Status != "complete" || !result.Response.CoverageComplete {
+		return result, ErrIncomplete
+	}
+	return result, nil
 }

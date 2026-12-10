@@ -17,6 +17,8 @@ const (
 	StateUninitialized LifecycleState = iota
 	StateConfigValidated
 	StateAppContainerUnavailable
+	StateProfileReady
+	StateJobConfigured
 	StateProcessCreatedSuspended
 	StateJobAssigned
 	StateTokenVerified
@@ -32,11 +34,21 @@ type LaunchConfig struct {
 	WorkerExecutable string
 	IsolationProfile string
 	Request          Request
+	Expected         Expected
 	Deadline         time.Duration
 }
 
 type LaunchResult struct {
-	State LifecycleState
+	State    LifecycleState
+	Response Response
+	Verified IsolationEvidence
+}
+
+type IsolationEvidence struct {
+	AppContainerIdentity bool
+	EmptyCapabilities    bool
+	JobMembership        bool
+	JobLimits            bool
 }
 
 type Lifecycle struct {
@@ -59,7 +71,11 @@ func (l *Lifecycle) Advance(next LifecycleState) error {
 	case StateUninitialized:
 		valid = next == StateConfigValidated || next == StateFailed
 	case StateConfigValidated:
-		valid = next == StateAppContainerUnavailable || next == StateProcessCreatedSuspended || next == StateFailed
+		valid = next == StateAppContainerUnavailable || next == StateProfileReady || next == StateFailed
+	case StateProfileReady:
+		valid = next == StateJobConfigured || next == StateFailed
+	case StateJobConfigured:
+		valid = next == StateProcessCreatedSuspended || next == StateFailed
 	case StateProcessCreatedSuspended:
 		valid = next == StateJobAssigned || next == StateFailed
 	case StateJobAssigned:
@@ -90,6 +106,10 @@ func (c LaunchConfig) Validate() error {
 	if c.WorkerExecutable == "" || !filepath.IsAbs(c.WorkerExecutable) ||
 		filepath.Base(c.WorkerExecutable) != "ctfproof-parser-worker.exe" ||
 		c.IsolationProfile != RequiredIsolationProfile || c.Request.Validate() != nil ||
+		validateExpected(c.Expected) != nil || c.Expected.RequestID != c.Request.RequestID || c.Expected.PlanID != c.Request.PlanID ||
+		c.Expected.SourceID != c.Request.SourceID || c.Expected.Handler != c.Request.Handler ||
+		c.Expected.HandlerVersion != c.Request.HandlerVersion || c.Expected.InputLength != c.Request.InputLength ||
+		c.Expected.InputSHA256 != c.Request.InputSHA256 || c.Expected.Limits != c.Request.Limits ||
 		c.Deadline < 100*time.Millisecond || c.Deadline > time.Minute {
 		return ErrInvalidLaunchConfig
 	}
