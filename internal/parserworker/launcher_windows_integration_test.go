@@ -303,6 +303,19 @@ func TestWindowsAppContainerFailuresTerminateAndCleanUp(t *testing.T) {
 			}
 		}
 	})
+	startupRequest := workerRequest(t, DiagnosticHandler, DiagnosticVersion, DiagnosticFormat)
+	startupConfig := LaunchConfig{
+		WorkerExecutable: filepath.Join(workerTemp, "missing", "ctfproof-parser-worker.exe"),
+		IsolationProfile: RequiredIsolationProfile, Request: startupRequest,
+		Expected: workerExpected(startupRequest), Deadline: 4 * time.Second,
+	}
+	startupContext, cancelStartup := context.WithTimeout(context.Background(), 5*time.Second)
+	startupResult, startupErr := launchWithProfileManager(startupContext, startupConfig, manager, false)
+	cancelStartup()
+	if startupErr == nil || startupResult.State != StateCleanupComplete || startupResult.Response.CoverageComplete {
+		t.Fatalf("worker startup failure did not clean up fail-closed: state=%d complete=%t error=%v",
+			startupResult.State, startupResult.Response.CoverageComplete, startupErr)
+	}
 
 	for _, test := range []struct {
 		name     string
