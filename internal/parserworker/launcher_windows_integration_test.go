@@ -4,11 +4,14 @@ package parserworker
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,9 +64,12 @@ func TestWindowsAppContainerWorkerLaunchVerifiesTokenAndJob(t *testing.T) {
 		}
 	})
 
-	restore, err := temporarilyGrantFileReadExecute(workerPath, profileSID)
+	restore, saclCaptured, err := temporarilyGrantFileReadExecute(workerPath, profileSID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !saclCaptured {
+		t.Log("SACL could not be read with this user token; the probe changes only the DACL and verifies owner/group/DACL/control restoration")
 	}
 	restored := false
 	t.Cleanup(func() {
@@ -104,22 +110,171 @@ func TestWindowsAppContainerWorkerLaunchVerifiesTokenAndJob(t *testing.T) {
 	managerClosed = true
 }
 
-func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() error, error) {
+func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
+	requireAppContainerProbe(t)
+	goExe := filepath.Join(runtime.GOROOT(), "bin", "go.exe")
+	if _, err := os.Stat(goExe); err != nil {
+		t.Skip("Go executable is not available at the active GOROOT")
+	}
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("test source location unavailable")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "..", ".."))
+	syntheticRoot := t.TempDir()
+	protectedFile := filepath.Join(syntheticRoot, "protected-synthetic.txt")
+	if err := os.WriteFile(protectedFile, []byte("synthetic protected canary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	protectedDir := filepath.Join(syntheticRoot, "protected-directory")
+	if err := os.Mkdir(protectedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(protectedDir, "marker.txt"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeTarget := filepath.Join(syntheticRoot, "unapproved-write.txt")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	acceptDone := make(chan struct{})
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			_ = connection.Close()
+		}
+		close(acceptDone)
+	}()
+
+	workerTemp := t.TempDir()
+	workerPath := filepath.Join(workerTemp, "ctfproof-parser-worker.exe")
+	cachePath := filepath.Join(workerTemp, "gocache")
+	ldflags := strings.Join([]string{
+		"-X=main.probeFilePathB64=" + base64.StdEncoding.EncodeToString([]byte(protectedFile)),
+		"-X=main.probeDirPathB64=" + base64.StdEncoding.EncodeToString([]byte(protectedDir)),
+		"-X=main.probeWriteB64=" + base64.StdEncoding.EncodeToString([]byte(writeTarget)),
+		"-X=main.probeAddressB64=" + base64.StdEncoding.EncodeToString([]byte(listener.Addr().String())),
+	}, " ")
+	build := exec.Command(goExe, "build", "-mod=vendor", "-ldflags", ldflags, "-o", workerPath,
+		"./internal/parserworker/testdata/isolationprobe")
+	build.Dir = root
+	build.Env = []string{
+		"SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + os.Getenv("PATH"),
+		"TMP=" + workerTemp, "TEMP=" + workerTemp, "GOCACHE=" + cachePath,
+		"GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off",
+	}
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("offline synthetic isolation-probe build failed: %v (%s)", err, string(output))
+	}
+
+	manager := newAppContainerProfileManager()
+	lease, err := manager.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileSID := lease.SID
+	profileName := lease.Name
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	managerClosed := false
+	t.Cleanup(func() {
+		if !managerClosed {
+			if err := manager.Close(); err != nil {
+				t.Errorf("cleanup synthetic probe profile %q: %v", profileName, err)
+			}
+		}
+	})
+	restore, saclCaptured, err := temporarilyGrantFileReadExecute(workerPath, profileSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saclCaptured {
+		t.Log("SACL could not be read with this user token; the probe changes only the DACL and verifies owner/group/DACL/control restoration")
+	}
+	restored := false
+	t.Cleanup(func() {
+		if !restored {
+			if err := restore(); err != nil {
+				t.Errorf("restore synthetic probe executable descriptor: %v", err)
+			}
+		}
+	})
+
+	request, err := NewRequest("probe-request", "probe-plan", 1, "probe-all", "probe-v1", "synthetic",
+		[]byte("synthetic probe request"), Limits{MaxInputBytes: 1024, MaxOutputBytes: 4096, MaxItems: 10, MaxFindings: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := LaunchConfig{WorkerExecutable: workerPath, IsolationProfile: RequiredIsolationProfile,
+		Request: request, Expected: workerExpected(request), Deadline: 15 * time.Second}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	result, err := launchWithProfileManager(ctx, config, manager, false)
+	if !errors.Is(err, ErrIncomplete) || result.Response.CoverageComplete {
+		t.Fatalf("probe must remain incomplete after returning evidence: state=%d error=%v", result.State, err)
+	}
+	const networkPrefix = "probe-read-5-dir-5-write-5-network-"
+	const childSuffix = "-child-1816"
+	if !strings.HasPrefix(result.Response.FailureCode, networkPrefix) || !strings.HasSuffix(result.Response.FailureCode, childSuffix) {
+		t.Fatalf("unexpected synthetic isolation API outcomes: %q", result.Response.FailureCode)
+	}
+	networkCode := strings.TrimSuffix(strings.TrimPrefix(result.Response.FailureCode, networkPrefix), childSuffix)
+	if networkCode == "allowed" {
+		t.Log("loopback connection to the synthetic local listener succeeded; AppContainer alone did not deny this network path")
+		select {
+		case <-acceptDone:
+		case <-time.After(time.Second):
+			t.Fatal("loopback connection succeeded but the synthetic listener did not accept it")
+		}
+	} else if code, err := strconv.Atoi(networkCode); err != nil || code == 0 {
+		t.Fatalf("network probe returned an unclassified outcome: %q", networkCode)
+	} else {
+		t.Logf("loopback connection was denied with Windows socket error %d", code)
+	}
+	if !result.Verified.AppContainerIdentity || !result.Verified.EmptyCapabilities || !result.Verified.JobMembership || !result.Verified.JobLimits {
+		t.Fatalf("parent failed to verify isolation controls: %+v", result.Verified)
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+	restored = true
+	if err := manager.Close(); err != nil {
+		t.Fatalf("delete and verify synthetic probe profile: %v", err)
+	}
+	managerClosed = true
+}
+
+func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() error, bool, error) {
 	if sid == nil {
-		return nil, ErrInvalidLaunchConfig
+		return nil, false, ErrInvalidLaunchConfig
 	}
 	const parts = windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
 	before, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, parts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	control, _, err := before.Control()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	originalDACL, _, err := before.DACL()
 	if err != nil && err != windows.ERROR_OBJECT_NOT_FOUND {
-		return nil, err
+		return nil, false, err
+	}
+	saclBefore, saclErr := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.SACL_SECURITY_INFORMATION)
+	saclCaptured := saclErr == nil
+	if saclErr != nil && !errors.Is(saclErr, windows.ERROR_ACCESS_DENIED) && !errors.Is(saclErr, windows.ERROR_PRIVILEGE_NOT_HELD) {
+		return nil, false, saclErr
+	}
+	var saclControl windows.SECURITY_DESCRIPTOR_CONTROL
+	if saclCaptured {
+		saclControl, _, err = saclBefore.Control()
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	access := windows.EXPLICIT_ACCESS{
 		AccessPermissions: windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE,
@@ -133,7 +288,7 @@ func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() erro
 	}
 	updatedDACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{access}, originalDACL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	updateInformation := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION)
 	if control&windows.SE_DACL_PROTECTED != 0 {
@@ -142,7 +297,7 @@ func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() erro
 		updateInformation |= windows.UNPROTECTED_DACL_SECURITY_INFORMATION
 	}
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, updateInformation, nil, nil, updatedDACL, nil); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var restored bool
 	restore := func() error {
@@ -163,15 +318,28 @@ func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() erro
 		if before.String() != after.String() || control != afterControl {
 			return errors.New("synthetic worker executable descriptor did not return to its captured baseline")
 		}
+		if saclCaptured {
+			saclAfter, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.SACL_SECURITY_INFORMATION)
+			if err != nil {
+				return err
+			}
+			afterSACLControl, _, err := saclAfter.Control()
+			if err != nil {
+				return err
+			}
+			if saclBefore.String() != saclAfter.String() || saclControl != afterSACLControl {
+				return errors.New("synthetic worker executable SACL did not return to its captured baseline")
+			}
+		}
 		restored = true
 		return nil
 	}
 	afterGrant, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, parts)
 	if err != nil {
-		return nil, errors.Join(err, restore())
+		return nil, false, errors.Join(err, restore())
 	}
 	if !strings.Contains(afterGrant.String(), sid.String()) {
-		return nil, errors.Join(errors.New("temporary executable DACL did not contain the AppContainer SID"), restore())
+		return nil, false, errors.Join(errors.New("temporary executable DACL did not contain the AppContainer SID"), restore())
 	}
-	return restore, nil
+	return restore, saclCaptured, nil
 }

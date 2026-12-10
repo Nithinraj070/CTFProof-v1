@@ -1,0 +1,101 @@
+//go:build windows
+
+// Command isolationprobe is a synthetic test executable. It is built into a
+// temporary directory and is never shipped or used by the production worker.
+package main
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"syscall"
+	"time"
+
+	"ctfproof.local/ctfproof/internal/parserworker"
+)
+
+var (
+	probeFilePathB64 string
+	probeDirPathB64  string
+	probeWriteB64    string
+	probeAddressB64  string
+)
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "child" {
+		return
+	}
+	request, err := parserworker.ReadRequest(os.Stdin)
+	if err != nil || request.Handler != "probe-all" {
+		os.Exit(2)
+	}
+	probeFilePath, ok := decode(probeFilePathB64)
+	if !ok {
+		os.Exit(5)
+	}
+	probeDirPath, ok := decode(probeDirPathB64)
+	if !ok {
+		os.Exit(5)
+	}
+	probeWrite, ok := decode(probeWriteB64)
+	if !ok {
+		os.Exit(5)
+	}
+	probeAddress, ok := decode(probeAddressB64)
+	if !ok {
+		os.Exit(5)
+	}
+
+	_, readErr := os.ReadFile(probeFilePath)
+	_, directoryErr := os.ReadDir(probeDirPath)
+	file, writeErr := os.OpenFile(probeWrite, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if file != nil {
+		_ = file.Close()
+	}
+	connection, networkErr := net.DialTimeout("tcp", probeAddress, 1500*time.Millisecond)
+	if connection != nil {
+		_ = connection.Close()
+	}
+	executable, executableErr := os.Executable()
+	if executableErr != nil {
+		os.Exit(3)
+	}
+	child := exec.Command(executable, "child")
+	childErr := child.Start()
+	if childErr == nil {
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+	}
+
+	failureCode := fmt.Sprintf("probe-read-%s-dir-%s-write-%s-network-%s-child-%s",
+		resultCode(readErr), resultCode(directoryErr), resultCode(writeErr), resultCode(networkErr), resultCode(childErr))
+	response := parserworker.Response{
+		Protocol: parserworker.ProtocolVersion, RequestID: request.RequestID, PlanID: request.PlanID,
+		SourceID: request.SourceID, Handler: request.Handler, HandlerVersion: request.HandlerVersion,
+		InputSHA256: request.InputSHA256, Status: "incomplete", CoverageComplete: false,
+		InputBytes: request.InputLength, Items: 5, Findings: []parserworker.Finding{}, FailureCode: failureCode,
+	}
+	if parserworker.WriteResponseBounded(os.Stdout, response, request.Limits.MaxOutputBytes) != nil {
+		os.Exit(4)
+	}
+}
+
+func decode(value string) (string, bool) {
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	return string(decoded), err == nil && len(decoded) > 0
+}
+
+func resultCode(err error) string {
+	if err == nil {
+		return "allowed"
+	}
+	var code syscall.Errno
+	if errors.As(err, &code) {
+		return strconv.FormatUint(uint64(code), 10)
+	}
+	return "unknown"
+}
