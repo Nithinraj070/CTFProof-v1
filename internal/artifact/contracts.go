@@ -65,6 +65,8 @@ const (
 	OffsetUTF16CodeUnits
 	OffsetPacketIndex
 	OffsetLogicalText
+	OffsetPacketPayloadBytes
+	OffsetTCPStreamBytes
 )
 
 var safeID = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,127}$`)
@@ -81,7 +83,7 @@ type StreamDescriptor struct {
 
 func (d StreamDescriptor) validate() error {
 	if d.SourceID == 0 || d.StreamID == 0 || !knownFormat(d.Format) || !safeID.MatchString(d.HandlerVersion) ||
-		!safeID.MatchString(d.SurfaceID) || (d.OffsetKind != OffsetDecodedUTF8Bytes && d.OffsetKind != OffsetSourceBytes) ||
+		!safeID.MatchString(d.SurfaceID) || (d.OffsetKind != OffsetDecodedUTF8Bytes && d.OffsetKind != OffsetSourceBytes && d.OffsetKind != OffsetPacketPayloadBytes && d.OffsetKind != OffsetTCPStreamBytes) ||
 		(d.ParentID != 0 && d.ParentID == d.SourceID) {
 		return ErrInvalid
 	}

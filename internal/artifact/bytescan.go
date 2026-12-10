@@ -30,7 +30,7 @@ func scanBytesWithChunkSize(ctx context.Context, reader io.Reader, descriptor St
 	result := ScanResult{Disposition: DispositionNotInspected}
 	if ctx == nil || reader == nil || descriptor.validate() != nil || !rules.Valid() || budget == nil ||
 		descriptor.Format != FormatRawBytes || descriptor.HandlerVersion != RawByteScannerVersion ||
-		descriptor.OffsetKind != OffsetSourceBytes || chunkSize < 1 || chunkSize > ScanChunkBytes {
+		(descriptor.OffsetKind != OffsetSourceBytes && descriptor.OffsetKind != OffsetPacketPayloadBytes && descriptor.OffsetKind != OffsetTCPStreamBytes) || chunkSize < 1 || chunkSize > ScanChunkBytes {
 		return result, ErrInvalid
 	}
 	patterns := makeBytePatterns(rules.exact)
@@ -148,7 +148,7 @@ func matchBytePatterns(ctx context.Context, data []byte, base uint64, descriptor
 				}
 				finding := Finding{RuleID: "FLAG-EXACT-DECLARED", Severity: "BLOCKER", SourceID: descriptor.SourceID,
 					ParentID: descriptor.ParentID, StreamID: descriptor.StreamID, SurfaceID: pattern.surface,
-					Offset: offset, Length: uint32(len(pattern.data)), OffsetKind: OffsetSourceBytes, Evidence: "[REDACTED]"}
+					Offset: offset, Length: uint32(len(pattern.data)), OffsetKind: descriptor.OffsetKind, Evidence: "[REDACTED]"}
 				found[key] = finding
 			}
 			search = start + 1
