@@ -134,19 +134,21 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTarget := filepath.Join(syntheticRoot, "unapproved-write.txt")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ipv4 := startNetworkProbeEndpoint(t, "tcp4", "127.0.0.1:0")
+	if ipv4 == nil {
+		t.Fatal("could not create controlled IPv4 loopback endpoint")
 	}
-	defer listener.Close()
-	acceptDone := make(chan struct{})
-	go func() {
-		connection, acceptErr := listener.Accept()
-		if acceptErr == nil {
-			_ = connection.Close()
+	ipv6 := startNetworkProbeEndpoint(t, "tcp6", "[::1]:0")
+	localAddress := firstLocalIPv4(t)
+	var local *networkProbeEndpoint
+	if localAddress != "" {
+		local = startNetworkProbeEndpoint(t, "tcp4", net.JoinHostPort(localAddress, "0"))
+	}
+	for _, endpoint := range []*networkProbeEndpoint{ipv4, ipv6, local} {
+		if endpoint != nil {
+			verifyEndpointAvailableFromParent(t, endpoint)
 		}
-		close(acceptDone)
-	}()
+	}
 
 	workerTemp := t.TempDir()
 	workerPath := filepath.Join(workerTemp, "ctfproof-parser-worker.exe")
@@ -155,7 +157,9 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 		"-X=main.probeFilePathB64=" + base64.StdEncoding.EncodeToString([]byte(protectedFile)),
 		"-X=main.probeDirPathB64=" + base64.StdEncoding.EncodeToString([]byte(protectedDir)),
 		"-X=main.probeWriteB64=" + base64.StdEncoding.EncodeToString([]byte(writeTarget)),
-		"-X=main.probeAddressB64=" + base64.StdEncoding.EncodeToString([]byte(listener.Addr().String())),
+		"-X=main.probeAddressB64=" + base64.StdEncoding.EncodeToString([]byte(ipv4.listener.Addr().String())),
+		"-X=main.probeIPv6B64=" + encodeProbeAddress(ipv6),
+		"-X=main.probeLocalB64=" + encodeProbeAddress(local),
 	}, " ")
 	build := exec.Command(goExe, "build", "-mod=vendor", "-ldflags", ldflags, "-o", workerPath,
 		"./internal/parserworker/testdata/isolationprobe")
@@ -216,23 +220,26 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	if !errors.Is(err, ErrIncomplete) || result.Response.CoverageComplete {
 		t.Fatalf("probe must remain incomplete after returning evidence: state=%d error=%v", result.State, err)
 	}
-	const networkPrefix = "probe-read-5-dir-5-write-5-network-"
+	const networkPrefix = "probe-read-5-dir-5-write-5-net4-"
 	const childSuffix = "-child-1816"
 	if !strings.HasPrefix(result.Response.FailureCode, networkPrefix) || !strings.HasSuffix(result.Response.FailureCode, childSuffix) {
 		t.Fatalf("unexpected synthetic isolation API outcomes: %q", result.Response.FailureCode)
 	}
-	networkCode := strings.TrimSuffix(strings.TrimPrefix(result.Response.FailureCode, networkPrefix), childSuffix)
-	if networkCode == "allowed" {
-		t.Log("loopback connection to the synthetic local listener succeeded; AppContainer alone did not deny this network path")
-		select {
-		case <-acceptDone:
-		case <-time.After(time.Second):
-			t.Fatal("loopback connection succeeded but the synthetic listener did not accept it")
-		}
-	} else if code, err := strconv.Atoi(networkCode); err != nil || code == 0 {
-		t.Fatalf("network probe returned an unclassified outcome: %q", networkCode)
-	} else {
-		t.Logf("loopback connection was denied with Windows socket error %d", code)
+	tail := strings.TrimSuffix(strings.TrimPrefix(result.Response.FailureCode, networkPrefix), childSuffix)
+	network4, tail, ok := strings.Cut(tail, "-net6-")
+	if !ok {
+		t.Fatalf("IPv6 network probe outcome missing: %q", result.Response.FailureCode)
+	}
+	network6, tail, ok := strings.Cut(tail, "-lan-")
+	if !ok {
+		t.Fatalf("local-interface network probe outcome missing: %q", result.Response.FailureCode)
+	}
+	localStatus := tail
+	verifyNetworkProbeResult(t, "IPv4 loopback", ipv4, network4)
+	verifyNetworkProbeResult(t, "IPv6 loopback", ipv6, network6)
+	verifyNetworkProbeResult(t, "local-interface address", local, localStatus)
+	if network4 == "allowed" || network6 == "allowed" || localStatus == "allowed" {
+		t.Log("one or more host-side TCP endpoints were reachable; AppContainer network denial is not established")
 	}
 	if !result.Verified.AppContainerIdentity || !result.Verified.EmptyCapabilities || !result.Verified.JobMembership || !result.Verified.JobLimits {
 		t.Fatalf("parent failed to verify isolation controls: %+v", result.Verified)
@@ -375,6 +382,115 @@ func TestWindowsAppContainerFailuresTerminateAndCleanUp(t *testing.T) {
 		t.Fatalf("delete and verify synthetic lifecycle profile: %v", err)
 	}
 	managerClosed = true
+}
+
+type networkProbeEndpoint struct {
+	listener net.Listener
+	accepted chan struct{}
+}
+
+func startNetworkProbeEndpoint(t *testing.T, network, address string) *networkProbeEndpoint {
+	t.Helper()
+	listener, err := net.Listen(network, address)
+	if err != nil {
+		t.Logf("could not create controlled %s endpoint: %v", network, err)
+		return nil
+	}
+	endpoint := &networkProbeEndpoint{listener: listener, accepted: make(chan struct{}, 4)}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = connection.Close()
+			endpoint.accepted <- struct{}{}
+		}
+	}()
+	return endpoint
+}
+
+func encodeProbeAddress(endpoint *networkProbeEndpoint) string {
+	if endpoint == nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString([]byte(endpoint.listener.Addr().String()))
+}
+
+func verifyEndpointAvailableFromParent(t *testing.T, endpoint *networkProbeEndpoint) {
+	t.Helper()
+	connection, err := net.DialTimeout("tcp", endpoint.listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("controlled endpoint unavailable to parent before worker launch: %v", err)
+	}
+	_ = connection.Close()
+	select {
+	case <-endpoint.accepted:
+	case <-time.After(time.Second):
+		t.Fatal("parent-side endpoint preflight was not accepted")
+	}
+}
+
+func verifyNetworkProbeResult(t *testing.T, name string, endpoint *networkProbeEndpoint, result string) {
+	t.Helper()
+	if endpoint == nil {
+		if result != "not-tested" {
+			t.Fatalf("%s unexpectedly reported a probe result without an endpoint: %q", name, result)
+		}
+		t.Logf("%s not tested because its controlled endpoint was unavailable", name)
+		return
+	}
+	if result == "allowed" {
+		select {
+		case <-endpoint.accepted:
+			t.Logf("%s connection was accepted by the separate parent process", name)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s probe reported success but the controlled listener did not accept it", name)
+		}
+		return
+	}
+	if result == "timeout" {
+		t.Logf("%s timed out; this is inconclusive and is not counted as verified denial", name)
+		return
+	}
+	code, err := strconv.ParseUint(result, 10, 32)
+	if err != nil || code == 0 {
+		t.Fatalf("%s returned an unclassified network outcome: %q", name, result)
+	}
+	t.Logf("%s connection returned Windows socket error %d with a live controlled listener", name, code)
+}
+
+func firstLocalIPv4(t *testing.T) string {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Logf("could not enumerate local interfaces for a synthetic endpoint: %v", err)
+		return ""
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			var ip net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				ip = value.IP
+			case *net.IPAddr:
+				ip = value.IP
+			}
+			ipv4 := ip.To4()
+			if ipv4 != nil && !ipv4.IsLoopback() && !ipv4.IsLinkLocalUnicast() && !ipv4.IsUnspecified() {
+				return ipv4.String()
+			}
+		}
+	}
+	return ""
 }
 
 func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() error, bool, error) {

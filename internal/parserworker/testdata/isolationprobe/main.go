@@ -24,6 +24,8 @@ var (
 	probeDirPathB64  string
 	probeWriteB64    string
 	probeAddressB64  string
+	probeIPv6B64     string
+	probeLocalB64    string
 )
 
 func main() {
@@ -78,6 +80,14 @@ func main() {
 	if !ok {
 		os.Exit(5)
 	}
+	probeIPv6Address, ok := decodeOptional(probeIPv6B64)
+	if !ok {
+		os.Exit(5)
+	}
+	probeLocalAddress, ok := decodeOptional(probeLocalB64)
+	if !ok {
+		os.Exit(5)
+	}
 
 	_, readErr := os.ReadFile(probeFilePath)
 	_, directoryErr := os.ReadDir(probeDirPath)
@@ -89,6 +99,8 @@ func main() {
 	if connection != nil {
 		_ = connection.Close()
 	}
+	ipv6Status := dialStatus(probeIPv6Address)
+	localStatus := dialStatus(probeLocalAddress)
 	executable, executableErr := os.Executable()
 	if executableErr != nil {
 		os.Exit(3)
@@ -100,8 +112,9 @@ func main() {
 		_, _ = child.Process.Wait()
 	}
 
-	failureCode := fmt.Sprintf("probe-read-%s-dir-%s-write-%s-network-%s-child-%s",
-		resultCode(readErr), resultCode(directoryErr), resultCode(writeErr), resultCode(networkErr), resultCode(childErr))
+	failureCode := fmt.Sprintf("probe-read-%s-dir-%s-write-%s-net4-%s-net6-%s-lan-%s-child-%s",
+		resultCode(readErr), resultCode(directoryErr), resultCode(writeErr), resultCode(networkErr),
+		ipv6Status, localStatus, resultCode(childErr))
 	response := parserworker.Response{
 		Protocol: parserworker.ProtocolVersion, RequestID: request.RequestID, PlanID: request.PlanID,
 		SourceID: request.SourceID, Handler: request.Handler, HandlerVersion: request.HandlerVersion,
@@ -121,9 +134,32 @@ func decode(value string) (string, bool) {
 	return string(decoded), err == nil && len(decoded) > 0
 }
 
+func decodeOptional(value string) (string, bool) {
+	if value == "" {
+		return "", true
+	}
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	return string(decoded), err == nil
+}
+
+func dialStatus(address string) string {
+	if address == "" {
+		return "not-tested"
+	}
+	connection, err := net.DialTimeout("tcp", address, 1500*time.Millisecond)
+	if connection != nil {
+		_ = connection.Close()
+	}
+	return resultCode(err)
+}
+
 func resultCode(err error) string {
 	if err == nil {
 		return "allowed"
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) && networkErr.Timeout() {
+		return "timeout"
 	}
 	var code syscall.Errno
 	if errors.As(err, &code) {
