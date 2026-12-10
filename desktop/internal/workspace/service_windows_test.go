@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf16"
 
 	"ctfproof.local/ctfproof/internal/archive"
 	"ctfproof.local/ctfproof/internal/exposure"
 	"ctfproof.local/ctfproof/internal/manifest"
-	"ctfproof.local/ctfproof/internal/report"
 	"ctfproof.local/ctfproof/internal/workerjob"
 )
 
@@ -45,18 +45,17 @@ func TestServiceValidationScenarios(t *testing.T) {
 		files            map[string][]byte
 		authorOnly       []string
 		flags            []string
-		wantStatus       report.Status
 		wantComplete     bool
 		wantEligible     bool
 		wantFindings     bool
 		wantExportReport bool
 	}{
-		{name: "clean", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("Synthetic player guide.\n")}, flags: []string{canary}, wantStatus: report.StatusComplete, wantComplete: true, wantEligible: true, wantExportReport: true},
-		{name: "root flag leak", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("flag=" + canary + "\n")}, flags: []string{canary}, wantStatus: report.StatusComplete, wantComplete: true, wantEligible: false, wantFindings: true, wantExportReport: true},
-		{name: "zip member flag leak", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "bundle.zip": syntheticZip(t, "handout.txt", []byte("flag="+canary))}, flags: []string{canary}, wantStatus: report.StatusComplete, wantComplete: true, wantEligible: false, wantFindings: true, wantExportReport: true},
-		{name: "no declared flags", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("safe\n")}, flags: []string{}, wantStatus: report.StatusComplete, wantComplete: true, wantEligible: false, wantExportReport: true},
-		{name: "unsupported selected content", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "media.png": []byte{0x89, 'P', 'N', 'G'}}, flags: []string{canary}, wantStatus: report.StatusIncomplete, wantComplete: false, wantEligible: false, wantExportReport: true},
-		{name: "author-only flag content", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "solutions.txt": []byte(canary)}, authorOnly: []string{"solutions.txt"}, flags: []string{canary}, wantStatus: report.StatusComplete, wantComplete: true, wantEligible: true, wantFindings: false, wantExportReport: true},
+		{name: "clean raw scan", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("Synthetic player guide.\n")}, flags: []string{canary}, wantComplete: false, wantEligible: false, wantExportReport: true},
+		{name: "root flag leak", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("flag=" + canary + "\n")}, flags: []string{canary}, wantComplete: false, wantEligible: false, wantFindings: true, wantExportReport: true},
+		{name: "zip raw bytes find literal but format remains incomplete", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "bundle.zip": syntheticZip(t, "handout.txt", []byte("flag="+canary))}, flags: []string{canary}, wantComplete: false, wantEligible: false, wantFindings: true, wantExportReport: true},
+		{name: "explicit no flag", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "guide.txt": []byte("safe\n")}, flags: []string{}, wantComplete: false, wantEligible: false, wantExportReport: true},
+		{name: "unsupported selected content remains incomplete", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "media.png": []byte{0x89, 'P', 'N', 'G'}}, flags: []string{canary}, wantComplete: false, wantEligible: false, wantExportReport: true},
+		{name: "author-only flag content is excluded", files: map[string][]byte{"challenge.yml": []byte("name: synthetic\n"), "solutions.txt": []byte(canary)}, authorOnly: []string{"solutions.txt"}, flags: []string{canary}, wantComplete: false, wantEligible: false, wantFindings: false, wantExportReport: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,15 +76,11 @@ func TestServiceValidationScenarios(t *testing.T) {
 			if err != nil {
 				t.Fatalf("validation call failed: %v", err)
 			}
-			if result.Status != tc.wantStatus || result.CoverageComplete != tc.wantComplete || result.ReleaseEligible != tc.wantEligible {
-				codes := make([]string, 0, len(result.Findings))
-				for _, finding := range result.Findings {
-					codes = append(codes, finding.Code)
-				}
-				t.Fatalf("unexpected validation state: status=%s coverage=%v eligible=%v finding_codes=%v", result.Status, result.CoverageComplete, result.ReleaseEligible, codes)
+			if result.CoverageComplete != tc.wantComplete || result.ReleaseEligible != tc.wantEligible || !result.RawByteScanComplete {
+				t.Fatalf("unexpected validation state: status=%s raw=%v coverage=%v eligible=%v", result.Status, result.RawByteScanComplete, result.CoverageComplete, result.ReleaseEligible)
 			}
-			if (len(result.Exposure.Findings) != 0) != tc.wantFindings {
-				t.Fatalf("unexpected findings: %+v", result.Exposure.Findings)
+			if (len(result.Findings) != 0) != tc.wantFindings {
+				t.Fatalf("unexpected findings: %+v", result.Findings)
 			}
 			if tc.wantExportReport {
 				ok, err := service.ExportReport()
@@ -99,12 +94,85 @@ func TestServiceValidationScenarios(t *testing.T) {
 				if bytes.Contains(data, []byte(canary)) {
 					t.Fatal("declared flag canary appeared in exported report")
 				}
-				var decoded report.Result
-				if err := json.Unmarshal(data, &decoded); err != nil || decoded.Status != tc.wantStatus {
+				var decoded DesktopResult
+				if err := json.Unmarshal(data, &decoded); err != nil || decoded.RawByteScanComplete != result.RawByteScanComplete || decoded.CoverageComplete != result.CoverageComplete {
 					t.Fatal("exported report did not preserve the result status")
 				}
 			}
 		})
+	}
+}
+
+func TestServiceManifestlessBinaryWorkflowUsesRawScanAndKeepsFormatCoverageIncomplete(t *testing.T) {
+	const flagA = "CTFProof{DESKTOP_BINARY_CANARY_A}"
+	const flagB = "CTFProof{DESKTOP_BINARY_CANARY_B}"
+	const authorFlag = "CTFProof{DESKTOP_AUTHOR_ONLY_CANARY}"
+	utf16Data := make([]byte, 0, len(flagB)*2)
+	for _, unit := range utf16.Encode([]rune(flagB)) {
+		utf16Data = append(utf16Data, byte(unit), byte(unit>>8))
+	}
+	root := makeWorkspaceRoot(t, map[string][]byte{
+		"challenge.bin":                    append([]byte{0xde, 0xad, 0x00, 0xff}, []byte(flagA)...),
+		"memory.raw":                       append([]byte{0x00, 0x81, 0xfe}, utf16Data...),
+		"README.md":                        []byte("Synthetic manifest-less challenge instructions.\n"),
+		"solutions/" + authorFlag + ".txt": []byte(authorFlag),
+	})
+	reportPath := filepath.Join(filepath.Dir(root), "v2-report.json")
+	service := New(Dialogs{SelectFolder: func() (string, error) { return root, nil }, SaveReport: func() (string, error) { return reportPath, nil }})
+	inventory, err := service.SelectFolder()
+	if err != nil || !inventory.Complete || len(inventory.Files) != 4 {
+		t.Fatalf("manifest-less discovery failed: complete=%v files=%d err=%v", inventory.Complete, len(inventory.Files), err)
+	}
+	authorPathRedacted := false
+	for _, file := range inventory.Files {
+		if file.Path == "solutions/[REDACTED]" {
+			authorPathRedacted = true
+		}
+		if file.Path == "README.md" && (len(file.Candidates) != 1 || file.Candidates[0].Profile != "text-v1") {
+			t.Fatal("bounded snapshot candidate identification did not report README as a text candidate")
+		}
+	}
+	draft := draftForInventory(inventory, []string{"solutions/[REDACTED]"}, []string{flagA, flagB})
+	if !authorPathRedacted {
+		t.Fatal("owner-only source filename containing flag syntax was not redacted in inventory")
+	}
+	review, err := service.ReviewPolicy(draft)
+	if err != nil || !review.Valid {
+		t.Fatalf("V2 external policy review failed: valid=%v err=%v errors=%v", review.Valid, err, review.Errors)
+	}
+	result, err := service.Validate(draft)
+	if err != nil || result.Status != "partial" || !result.RawByteScanComplete || result.CoverageComplete || result.ReleaseEligible {
+		t.Fatalf("V2 raw-byte result had incorrect channels or eligibility: %+v err=%v", result, err)
+	}
+	if len(result.Findings) != 2 {
+		t.Fatalf("expected the two player-facing raw-byte flags only, got %d findings", len(result.Findings))
+	}
+	for _, finding := range result.Findings {
+		if finding.Evidence != "[REDACTED]" || finding.Length == 0 || finding.Path == "" || finding.Channel != "raw-byte-scan-v1" ||
+			(finding.Offset != 4 && finding.Offset != 3) {
+			t.Fatalf("raw scan finding lost redaction, channel or offset evidence: %+v", finding)
+		}
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal("serialize V2 result")
+	}
+	for _, canary := range []string{flagA, flagB, authorFlag} {
+		if bytes.Contains(encoded, []byte(canary)) {
+			t.Fatal("a declared or author-only canary appeared in V2 result JSON")
+		}
+	}
+	if ok, err := service.ExportReport(); err != nil || !ok {
+		t.Fatalf("export V2 report: ok=%v err=%v", ok, err)
+	}
+	exported, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal("exported V2 report missing")
+	}
+	for _, canary := range []string{flagA, flagB, authorFlag} {
+		if bytes.Contains(exported, []byte(canary)) {
+			t.Fatal("a declared or author-only canary appeared in exported JSON")
+		}
 	}
 }
 
@@ -128,7 +196,7 @@ func TestServiceRejectsMissingClassificationAndStaleSource(t *testing.T) {
 		t.Fatal("mutate synthetic source")
 	}
 	result, err := service.Validate(draft)
-	if err != nil || result.CoverageComplete || result.ReleaseEligible || result.Status != report.StatusIncomplete {
+	if err != nil || result.CoverageComplete || result.ReleaseEligible || result.Status != "incomplete" || result.RawByteScanComplete {
 		t.Fatalf("stale discovery did not fail closed: err=%v result=%+v", err, result)
 	}
 }
@@ -223,13 +291,22 @@ func draftForInventory(inventory Inventory, authorOnly, flags []string) Draft {
 	for _, path := range authorOnly {
 		authorSet[path] = struct{}{}
 	}
-	draft := Draft{DeclaredFlags: append([]string(nil), flags...), FlagFormats: []FlagFormat{}, Exceptions: []Exception{}}
+	draft := Draft{ChallengeName: "Synthetic Desktop Challenge", DeclaredFlags: append([]string(nil), flags...), FlagFormats: []FlagFormat{}}
+	if len(flags) == 0 {
+		draft.FlagDeclaration = "no_flag"
+	} else {
+		draft.FlagDeclaration = "known"
+	}
 	for _, file := range inventory.Files {
 		disposition := "player"
 		if _, author := authorSet[file.Path]; author {
 			disposition = "author"
 		}
-		draft.Classifications = append(draft.Classifications, Classification{SourceID: file.ID, Disposition: disposition})
+		profiles := []string{"text-v1"}
+		if disposition == "author" {
+			profiles = nil
+		}
+		draft.Classifications = append(draft.Classifications, Classification{SourceID: file.ID, Disposition: disposition, Profiles: profiles})
 	}
 	return draft
 }
@@ -242,7 +319,11 @@ func makeWorkspaceRoot(t *testing.T, files map[string][]byte) string {
 		t.Fatal("create challenge root")
 	}
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), data, 0600); err != nil {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal("create synthetic challenge parent")
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal("create synthetic challenge file")
 		}
 	}

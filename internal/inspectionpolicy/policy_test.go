@@ -127,3 +127,21 @@ func TestPolicyInputAndConfiguredFormatLimits(t *testing.T) {
 		t.Fatal("17 configured formats were accepted")
 	}
 }
+
+func TestSafeSourcePathRedactsPolicyValues(t *testing.T) {
+	base := policyYAML("known", "\n    - value: '"+policyFlagCanary+"'")
+	base = strings.Replace(base, "  formats: []", "  formats:\n    - id: safe-format\n      prefix: 'SYNTH{'\n      suffix: '}'\n      max_body_bytes: 48", 1)
+	policy, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal("valid redaction policy was rejected")
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"release/" + policyFlagCanary + ".bin", "release/[REDACTED]"},
+		{"release/SYNTH{private}.bin", "release/[REDACTED]"},
+	} {
+		got := policy.SafeSourcePath(tc.path)
+		if got != tc.want || strings.Contains(got, policyFlagCanary) || strings.Contains(got, "SYNTH{") || strings.Contains(got, "private") {
+			t.Fatalf("policy-sensitive source path was not fully redacted: got=%q", got)
+		}
+	}
+}

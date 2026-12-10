@@ -84,6 +84,17 @@ func (s Source) Profiles() []string       { return append([]string(nil), s.profi
 func (s Source) String() string           { return "inspectionpolicy.Source<redacted>" }
 func (s Source) GoString() string         { return s.String() }
 
+func (p Policy) Sources() []Source {
+	if !p.verify() {
+		return nil
+	}
+	out := make([]Source, len(p.sources))
+	for i, source := range p.sources {
+		out[i] = Source{path: source.path, disposition: source.disposition, profiles: append([]string(nil), source.profiles...)}
+	}
+	return out
+}
+
 // Policy holds bounded values parsed from the explicit external owner input.
 // Its fields are private; formatting never prints names, paths, or flags.
 type Policy struct {
@@ -116,11 +127,57 @@ func (p Policy) DeclaredFlagCount() int {
 	}
 	return len(p.declaredFlags)
 }
+func (p Policy) DeclaredFlags() []string {
+	if !p.verify() {
+		return nil
+	}
+	return append([]string(nil), p.declaredFlags...)
+}
+func (p Policy) FlagFormats() []artifact.LiteralFormat {
+	if !p.verify() {
+		return nil
+	}
+	return append([]artifact.LiteralFormat(nil), p.formats...)
+}
 func (p Policy) SourceCount() int {
 	if !p.verify() {
 		return 0
 	}
 	return len(p.sources)
+}
+
+// SafeSourcePath returns a root-relative display path with policy values and
+// credential-like components redacted. It is intended only for trusted parent
+// reporting after the source identifier has been resolved against the bound
+// snapshot. It never returns owner-supplied flag material.
+func (p Policy) SafeSourcePath(name string) string {
+	if !p.verify() || !exposure.ValidScopePath(name) {
+		return "[REDACTED]"
+	}
+	safe := exposure.SafeSourceLocation(name)
+	parts := strings.Split(safe, "/")
+	for i, part := range parts {
+		if strings.ContainsAny(part, "{}") {
+			parts[i] = "[REDACTED]"
+			continue
+		}
+		for _, flag := range p.declaredFlags {
+			if flag != "" && strings.Contains(part, flag) {
+				parts[i] = "[REDACTED]"
+				break
+			}
+		}
+		if parts[i] == "[REDACTED]" {
+			continue
+		}
+		for _, format := range p.formats {
+			if strings.Contains(part, format.Prefix) || strings.Contains(part, format.Suffix) {
+				parts[i] = "[REDACTED]"
+				break
+			}
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // DetectorRules returns a new immutable detector value. Callers cannot change

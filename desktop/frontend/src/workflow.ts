@@ -1,10 +1,11 @@
 import type { Draft, Inventory, Progress } from "./types";
 
 export const emptyDraft = (): Draft => ({
+  challenge_name: "",
+  flag_declaration: "",
   classifications: [],
   declared_flags: [],
   flag_formats: [],
-  exceptions: [],
 });
 
 export function classifyCounts(inventory: Inventory, draft: Draft) {
@@ -39,13 +40,8 @@ export function hasDuplicateFlags(flags: string[]) {
 const stageNames: Record<string, string> = {
   inventory: "Challenge inventory review",
   snapshot: "Secure snapshot capture",
-  manifest: "Manifest validation",
-  policy_content: "Policy and root content inspection",
-  archives: "Archive inspection",
-  archives_content: "Archive member content inspection",
-  content: "Root content inspection",
-  report: "Redacted report generation",
-  eligibility: "Final eligibility evaluation",
+  identification: "Bounded format identification",
+  raw_scan: "Raw-byte declared-flag scan",
 };
 
 export function progressLabel(progress: Progress | null) {

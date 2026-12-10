@@ -4,19 +4,24 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 
+	"ctfproof.local/ctfproof/internal/artifact"
 	"ctfproof.local/ctfproof/internal/exposure"
+	"ctfproof.local/ctfproof/internal/inspectionpolicy"
 	"ctfproof.local/ctfproof/internal/limits"
 	"ctfproof.local/ctfproof/internal/report"
 	"ctfproof.local/ctfproof/internal/securefs"
+	"ctfproof.local/ctfproof/internal/snapshot"
+	"ctfproof.local/ctfproof/internal/v2inspection"
 	"ctfproof.local/ctfproof/internal/validation"
 	yaml "go.yaml.in/yaml/v4"
 )
@@ -43,8 +48,9 @@ type Dialogs struct {
 }
 
 type Classification struct {
-	SourceID    string `json:"source_id"`
-	Disposition string `json:"disposition"`
+	SourceID    string   `json:"source_id"`
+	Disposition string   `json:"disposition"`
+	Profiles    []string `json:"profiles"`
 }
 
 type FlagFormat struct {
@@ -54,19 +60,14 @@ type FlagFormat struct {
 	MaxBodyBytes uint16 `json:"max_body_bytes" yaml:"max_body_bytes"`
 }
 
-type Exception struct {
-	Rule     string `json:"rule"`
-	SourceID string `json:"source_id"`
-	Reason   string `json:"reason"`
-}
-
 // Draft is intentionally a plain transport object. Every method receiving it
 // revalidates it through the strict policy parser before using its values.
 type Draft struct {
+	ChallengeName   string           `json:"challenge_name"`
+	FlagDeclaration string           `json:"flag_declaration"`
 	Classifications []Classification `json:"classifications"`
 	DeclaredFlags   []string         `json:"declared_flags"`
 	FlagFormats     []FlagFormat     `json:"flag_formats"`
-	Exceptions      []Exception      `json:"exceptions"`
 }
 
 type Inventory struct {
@@ -77,10 +78,18 @@ type Inventory struct {
 }
 
 type InventoryFile struct {
-	ID       string   `json:"id"`
-	Path     string   `json:"path"`
-	Size     uint64   `json:"size"`
-	Warnings []string `json:"warnings"`
+	ID         string               `json:"id"`
+	Path       string               `json:"path"`
+	Size       uint64               `json:"size"`
+	Warnings   []string             `json:"warnings"`
+	Candidates []InventoryCandidate `json:"candidates"`
+}
+
+type InventoryCandidate struct {
+	Format     string `json:"format"`
+	Confidence string `json:"confidence"`
+	Profile    string `json:"profile"`
+	Enabled    bool   `json:"enabled"`
 }
 
 type PolicyReview struct {
@@ -97,23 +106,68 @@ type Progress struct {
 	Cancellable bool   `json:"cancellable"`
 }
 
-type policyDocument struct {
-	SchemaVersion string            `yaml:"schema_version"`
-	PlayerPaths   []string          `yaml:"player_paths"`
-	AuthorOnly    []string          `yaml:"author_only_paths"`
-	DeclaredFlags []declaredFlagDoc `yaml:"declared_flags"`
-	FlagFormats   []FlagFormat      `yaml:"flag_formats"`
-	Exceptions    []exceptionDoc    `yaml:"exceptions,omitempty"`
+type DesktopFinding struct {
+	SourceID string `json:"source_id"`
+	Path     string `json:"path"`
+	RuleID   string `json:"rule_id"`
+	Severity string `json:"severity"`
+	Channel  string `json:"channel"`
+	Offset   uint64 `json:"offset"`
+	Length   uint32 `json:"length"`
+	Evidence string `json:"evidence"`
+}
+
+type DesktopSourceStatus struct {
+	SourceID    string                 `json:"source_id"`
+	Path        string                 `json:"path"`
+	Disposition string                 `json:"disposition"`
+	RawByteScan string                 `json:"raw_byte_scan"`
+	Candidates  []InventoryCandidate   `json:"candidates"`
+	Profiles    []DesktopProfileStatus `json:"profiles"`
+}
+
+type DesktopProfileStatus struct {
+	Version     string `json:"version"`
+	Disposition string `json:"disposition"`
+	ReasonCode  string `json:"reason_code"`
+}
+
+type DesktopResult struct {
+	Schema              string                `json:"schema"`
+	Status              string                `json:"status"`
+	SnapshotDigest      string                `json:"snapshot_digest,omitempty"`
+	PolicyDigest        string                `json:"policy_digest,omitempty"`
+	ScopeDigest         string                `json:"scope_digest,omitempty"`
+	CoverageComplete    bool                  `json:"coverage_complete"`
+	RawByteScanComplete bool                  `json:"raw_byte_scan_complete"`
+	DetectionRun        bool                  `json:"detection_run"`
+	ReleaseEligible     bool                  `json:"release_eligible"`
+	Sources             []DesktopSourceStatus `json:"sources"`
+	Findings            []DesktopFinding      `json:"findings"`
+	ErrorCode           string                `json:"error_code,omitempty"`
+}
+
+type v2PolicyDocument struct {
+	SchemaVersion string `yaml:"schema_version"`
+	ChallengeName string `yaml:"challenge_name"`
+	Scope         struct {
+		Sources []v2SourceDoc `yaml:"sources"`
+	} `yaml:"scope"`
+	Flags struct {
+		Declaration   string            `yaml:"declaration"`
+		DeclaredFlags []declaredFlagDoc `yaml:"declared_flags"`
+		Formats       []FlagFormat      `yaml:"formats"`
+	} `yaml:"flags"`
+}
+
+type v2SourceDoc struct {
+	Path        string   `yaml:"path"`
+	Disposition string   `yaml:"disposition"`
+	Profiles    []string `yaml:"profiles"`
 }
 
 type declaredFlagDoc struct {
 	Value string `yaml:"value"`
-}
-
-type exceptionDoc struct {
-	Rule   string `yaml:"rule"`
-	Path   string `yaml:"path"`
-	Reason string `yaml:"reason"`
 }
 
 // Service is the only backend object exposed to Wails. It owns the selected
@@ -128,9 +182,10 @@ type Service struct {
 	active        bool
 	stage         string
 	cancel        context.CancelFunc
-	lastReport    *report.Result
+	lastReport    *DesktopResult
 	lastPolicySum [32]byte
 	reviewed      bool
+	snapshotReady bool
 	epoch         uint64
 	sourceIDs     map[string]string // opaque ID -> canonical path; never serialized
 	pathIDs       map[string]string // canonical path -> opaque ID
@@ -186,6 +241,38 @@ func (s *Service) Refresh() (Inventory, error) {
 
 func (s *Service) discover(root string, replace bool, expectedEpoch uint64) (Inventory, error) {
 	discovery := validation.Discover(context.Background(), root)
+	var candidates map[string][]InventoryCandidate
+	previewComplete := discovery.Complete
+	if previewComplete {
+		ctx, cancel := context.WithTimeout(context.Background(), limits.OperationDeadline)
+		captured, captureErr := validation.CaptureDiscoverySnapshot(ctx, discovery)
+		cancel()
+		if captureErr != nil {
+			previewComplete = false
+		} else if catalog, probeErr := artifact.NewRegistry().ProbeSnapshot(captured); probeErr != nil || catalog.SnapshotDigest != captured.Digest() {
+			previewComplete = false
+		} else {
+			entries, entriesErr := captured.Entries()
+			if entriesErr != nil || len(entries) != len(catalog.Sources) {
+				previewComplete = false
+			} else {
+				candidates = make(map[string][]InventoryCandidate, len(entries))
+				profileFor := make(map[artifact.Format]string)
+				for _, profile := range artifact.NewRegistry().Profiles() {
+					profileFor[profile.Format] = profile.Version
+				}
+				for index, entry := range entries {
+					if catalog.Sources[index].SourceID != uint32(index+1) || catalog.Sources[index].Digest != entry.SHA256() {
+						previewComplete = false
+						break
+					}
+					for _, candidate := range catalog.Sources[index].Candidates {
+						candidates[entry.Name()] = append(candidates[entry.Name()], InventoryCandidate{Format: string(candidate.Format), Confidence: string(candidate.Confidence), Profile: profileFor[candidate.Format], Enabled: candidate.Enabled})
+					}
+				}
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active || s.epoch != expectedEpoch {
@@ -203,20 +290,36 @@ func (s *Service) discover(root string, replace bool, expectedEpoch uint64) (Inv
 	s.sourceIDs, s.pathIDs = ids, paths
 	s.reviewed = false
 	s.lastReport = nil
-	return inventoryFrom(root, discovery, paths), nil
+	s.snapshotReady = previewComplete
+	result := inventoryFrom(root, discovery, paths, candidates)
+	if !previewComplete {
+		result.Complete = false
+		result.Issues = append(result.Issues, report.Finding{Code: "SNAPSHOT_PREVIEW_INCOMPLETE", Severity: "error", Message: "Secure capture or bounded format identification did not complete; refresh before review."})
+	}
+	return result, nil
 }
 
-func inventoryFrom(root string, d validation.Discovery, pathIDs map[string]string) Inventory {
+func inventoryFrom(root string, d validation.Discovery, pathIDs map[string]string, byPath map[string][]InventoryCandidate) Inventory {
 	files := make([]InventoryFile, 0, len(d.Files))
 	names := d.SourceNames()
 	for i, file := range d.Files {
 		if i >= len(names) {
 			break
 		}
-		files = append(files, InventoryFile{ID: pathIDs[names[i]], Path: file.Path, Size: file.Size,
-			Warnings: append([]string(nil), file.Warnings...)})
+		files = append(files, InventoryFile{ID: pathIDs[names[i]], Path: safeInventoryPath(names[i]), Size: file.Size,
+			Warnings: append([]string(nil), file.Warnings...), Candidates: append([]InventoryCandidate(nil), byPath[names[i]]...)})
 	}
 	return Inventory{Root: root, Files: files, Issues: append([]report.Finding(nil), d.Issues...), Complete: d.Complete}
+}
+
+func safeInventoryPath(name string) string {
+	parts := strings.Split(exposure.SafeSourceLocation(name), "/")
+	for i, part := range parts {
+		if strings.ContainsAny(part, "{}") {
+			parts[i] = "[REDACTED]"
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 func makeSourceIDs(names []string) (map[string]string, map[string]string, error) {
@@ -281,7 +384,7 @@ func (s *Service) OpenPolicy() (Draft, error) {
 	if readErr != nil || closeErr != nil || len(data) == 0 {
 		return Draft{}, errInvalidPolicy
 	}
-	policy, err := exposure.ParsePolicy(data)
+	policy, err := inspectionpolicy.Parse(data)
 	defer clear(data)
 	if err != nil {
 		return Draft{}, errInvalidPolicy
@@ -302,31 +405,29 @@ func (s *Service) OpenPolicy() (Draft, error) {
 	return draft, nil
 }
 
-func draftFromPolicy(p exposure.Policy, pathIDs map[string]string) (Draft, bool) {
-	d := Draft{DeclaredFlags: p.DeclaredFlags(), FlagFormats: make([]FlagFormat, 0), Exceptions: make([]Exception, 0)}
-	for _, path := range p.PlayerPaths() {
-		id, ok := pathIDs[path]
-		if !ok {
-			return Draft{}, false
-		}
-		d.Classifications = append(d.Classifications, Classification{SourceID: id, Disposition: "player"})
+func draftFromPolicy(p inspectionpolicy.Policy, pathIDs map[string]string) (Draft, bool) {
+	d := Draft{ChallengeName: p.ChallengeName(), DeclaredFlags: p.DeclaredFlags(), FlagFormats: make([]FlagFormat, 0)}
+	switch p.FlagDeclaration() {
+	case inspectionpolicy.FlagDeclarationKnown:
+		d.FlagDeclaration = "known"
+	case inspectionpolicy.FlagDeclarationNoFlag:
+		d.FlagDeclaration = "no_flag"
+	default:
+		return Draft{}, false
 	}
-	for _, path := range p.AuthorOnlyPaths() {
-		id, ok := pathIDs[path]
+	for _, source := range p.Sources() {
+		id, ok := pathIDs[source.Path()]
 		if !ok {
 			return Draft{}, false
 		}
-		d.Classifications = append(d.Classifications, Classification{SourceID: id, Disposition: "author"})
+		disposition := "author"
+		if source.Disposition() == inspectionpolicy.DispositionPlayerFacing {
+			disposition = "player"
+		}
+		d.Classifications = append(d.Classifications, Classification{SourceID: id, Disposition: disposition, Profiles: source.Profiles()})
 	}
 	for _, f := range p.FlagFormats() {
-		d.FlagFormats = append(d.FlagFormats, FlagFormat{ID: f.ID(), Prefix: f.Prefix(), Suffix: f.Suffix(), MaxBodyBytes: f.MaxBodyBytes()})
-	}
-	for _, e := range p.Exceptions() {
-		id, ok := pathIDs[e.Path()]
-		if !ok {
-			return Draft{}, false
-		}
-		d.Exceptions = append(d.Exceptions, Exception{Rule: e.Rule(), SourceID: id, Reason: e.Reason()})
+		d.FlagFormats = append(d.FlagFormats, FlagFormat{ID: f.ID, Prefix: f.Prefix, Suffix: f.Suffix, MaxBodyBytes: uint16(f.MaxBodyBytes)})
 	}
 	return d, true
 }
@@ -346,7 +447,7 @@ func (s *Service) ReviewPolicy(d Draft) (PolicyReview, error) {
 	if s.active {
 		return PolicyReview{}, errBusy
 	}
-	if s.discovery == nil || !s.discovery.Complete {
+	if s.discovery == nil || !s.discovery.Complete || !s.snapshotReady {
 		return PolicyReview{Valid: false, Errors: []string{"Refresh a complete inventory before reviewing policy."}}, nil
 	}
 	if !policyMatchesDiscovery(policy, *s.discovery) {
@@ -361,9 +462,17 @@ func (s *Service) ReviewPolicy(d Draft) (PolicyReview, error) {
 	return reviewOf(policy), nil
 }
 
-func reviewOf(p exposure.Policy) PolicyReview {
-	return PolicyReview{Valid: true, PlayerCount: uint64(len(p.PlayerPaths())), AuthorCount: uint64(len(p.AuthorOnlyPaths())),
-		DeclaredFlagCount: uint64(len(p.DeclaredFlags())), Errors: []string{}}
+func reviewOf(p inspectionpolicy.Policy) PolicyReview {
+	var player, author uint64
+	for _, source := range p.Sources() {
+		if source.Disposition() == inspectionpolicy.DispositionPlayerFacing {
+			player++
+		} else {
+			author++
+		}
+	}
+	return PolicyReview{Valid: true, PlayerCount: player, AuthorCount: author,
+		DeclaredFlagCount: uint64(p.DeclaredFlagCount()), Errors: []string{}}
 }
 
 func (s *Service) SavePolicy(d Draft) (bool, error) {
@@ -381,13 +490,14 @@ func (s *Service) SavePolicy(d Draft) (bool, error) {
 	discovery := s.discovery
 	active := s.active
 	reviewed := s.reviewed
+	snapshotReady := s.snapshotReady
 	approved := s.lastPolicySum
 	epoch := s.epoch
 	s.mu.Unlock()
 	if active {
 		return false, errBusy
 	}
-	if root == "" || discovery == nil || !discovery.Complete {
+	if root == "" || discovery == nil || !discovery.Complete || !snapshotReady {
 		return false, errNoWorkspace
 	}
 	digest, err := policy.CanonicalDigest()
@@ -429,52 +539,167 @@ func (s *Service) SavePolicy(d Draft) (bool, error) {
 	return true, nil
 }
 
-func (s *Service) Validate(d Draft) (report.Result, error) {
+func (s *Service) Validate(d Draft) (DesktopResult, error) {
 	if !s.op.TryLock() {
-		return report.Result{}, errBusy
+		return DesktopResult{}, errBusy
 	}
 	defer s.op.Unlock()
 	data, policy, err := s.encodeAndParse(d)
 	defer clear(data)
 	if err != nil {
-		return report.Result{}, errInvalidPolicy
+		return DesktopResult{}, errInvalidPolicy
 	}
 	s.mu.Lock()
 	if s.active {
 		s.mu.Unlock()
-		return report.Result{}, errBusy
+		return DesktopResult{}, errBusy
 	}
 	root := s.root
 	discovery := s.discovery
 	reviewed, approved := s.reviewed, s.lastPolicySum
+	snapshotReady := s.snapshotReady
 	digest, digestErr := policy.CanonicalDigest()
 	if root == "" || discovery == nil {
 		s.mu.Unlock()
-		return report.Result{}, errNoWorkspace
+		return DesktopResult{}, errNoWorkspace
 	}
-	if digestErr != nil || !reviewed || digest != approved || !policyMatchesDiscovery(policy, *discovery) {
+	if digestErr != nil || !reviewed || digest != approved || !snapshotReady || !policyMatchesDiscovery(policy, *discovery) {
 		s.mu.Unlock()
-		return report.Result{}, errInvalidPolicy
+		return DesktopResult{}, errInvalidPolicy
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.active, s.stage, s.cancel = true, "validating", cancel
+	ctx, cancel := context.WithTimeout(context.Background(), limits.OperationDeadline)
+	s.active, s.stage, s.cancel = true, "snapshot", cancel
 	s.lastReport = nil
 	epoch := s.epoch
 	s.mu.Unlock()
 
-	outcome := validation.ValidateDiscovery(ctx, *discovery, data, func(stage string) { s.setStage(stage) })
-	result := outcome.Report()
+	result := DesktopResult{Schema: "ctfproof.desktop-report/v2", Status: "incomplete", CoverageComplete: false, ReleaseEligible: false, Sources: []DesktopSourceStatus{}, Findings: []DesktopFinding{}}
+	snap, captureErr := validation.CaptureDiscoverySnapshot(ctx, *discovery)
+	if captureErr == nil {
+		bound, bindErr := policy.Bind(snap)
+		if bindErr == nil {
+			s.setStage("identification")
+			s.setStage("raw_scan")
+			scan, scanErr := v2inspection.NewCoordinator().Inspect(ctx, policy, bound, snap)
+			if scanErr == nil {
+				result = desktopResult(scan, policy, snap)
+				if result.RawByteScanComplete {
+					result.Status = "partial"
+				}
+			} else {
+				result = desktopResult(scan, policy, snap)
+				result.ErrorCode = "inspection_incomplete"
+			}
+		} else {
+			result.ErrorCode = "policy_scope_binding_failed"
+		}
+	} else {
+		result.ErrorCode = "snapshot_capture_failed"
+	}
 	s.mu.Lock()
 	if s.epoch == epoch {
 		s.active, s.stage, s.cancel = false, "", nil
 	}
 	if s.epoch == epoch && ctx.Err() == nil {
-		copyResult := result.Clone()
+		copyResult := cloneDesktopResult(result)
 		s.lastReport = &copyResult
 	}
 	s.mu.Unlock()
 	cancel()
 	return result, nil
+}
+
+func desktopResult(scan v2inspection.Report, policy inspectionpolicy.Policy, snap snapshot.Snapshot) DesktopResult {
+	snapshotDigest := scan.SnapshotDigest()
+	out := DesktopResult{Schema: "ctfproof.desktop-report/v2", Status: "incomplete",
+		CoverageComplete: scan.CoverageComplete(), RawByteScanComplete: scan.RawByteScanComplete(), DetectionRun: scan.DetectionRun(),
+		ReleaseEligible: scan.ReleaseEligible(), Sources: []DesktopSourceStatus{}, Findings: []DesktopFinding{}}
+	policyDigest := scan.PolicyDigest()
+	scopeDigest := scan.ScopeDigest()
+	if snapshotDigest != ([32]byte{}) {
+		out.SnapshotDigest = hex.EncodeToString(snapshotDigest[:])
+	}
+	if policyDigest != ([32]byte{}) && scopeDigest != ([32]byte{}) {
+		out.PolicyDigest, out.ScopeDigest = hex.EncodeToString(policyDigest[:]), hex.EncodeToString(scopeDigest[:])
+	}
+	entries, err := snap.Entries()
+	if err != nil {
+		out.ErrorCode = "snapshot_integrity_failed"
+		return out
+	}
+	byID := make(map[uint32]snapshot.Entry, len(entries))
+	for i, entry := range entries {
+		byID[uint32(i+1)] = entry
+	}
+	candidates := artifact.NewRegistry()
+	profiles := candidates.Profiles()
+	profileFor := make(map[artifact.Format]string, len(profiles))
+	for _, profile := range profiles {
+		profileFor[profile.Format] = profile.Version
+	}
+	for _, source := range scan.Sources() {
+		entry, ok := byID[source.SourceID()]
+		if !ok {
+			out.ErrorCode = "source_mapping_failed"
+			out.Sources = nil
+			return out
+		}
+		path := policy.SafeSourcePath(entry.Name())
+		row := DesktopSourceStatus{SourceID: strconv.FormatUint(uint64(source.SourceID()), 10), Path: path,
+			Disposition: source.Disposition().String(), RawByteScan: artifactDispositionName(source.RawByteDisposition()), Candidates: []InventoryCandidate{}, Profiles: []DesktopProfileStatus{}}
+		for _, candidate := range source.Candidates() {
+			row.Candidates = append(row.Candidates, InventoryCandidate{Format: string(candidate.Format), Confidence: string(candidate.Confidence), Profile: profileFor[candidate.Format], Enabled: candidate.Enabled})
+		}
+		for _, profile := range source.Profiles() {
+			row.Profiles = append(row.Profiles, DesktopProfileStatus{Version: profile.Version(), Disposition: artifactDispositionName(profile.Disposition()), ReasonCode: profile.ReasonCode()})
+		}
+		out.Sources = append(out.Sources, row)
+	}
+	for _, finding := range scan.Findings() {
+		entry, ok := byID[finding.SourceID]
+		if !ok || finding.Evidence != "[REDACTED]" {
+			out.ErrorCode = "finding_mapping_failed"
+			out.Findings = nil
+			return out
+		}
+		out.Findings = append(out.Findings, DesktopFinding{SourceID: strconv.FormatUint(uint64(finding.SourceID), 10), Path: policy.SafeSourcePath(entry.Name()),
+			RuleID: finding.RuleID, Severity: finding.Severity, Channel: finding.Handler, Offset: finding.Offset, Length: finding.Length, Evidence: "[REDACTED]"})
+	}
+	return out
+}
+
+func artifactDispositionName(value artifact.Disposition) string {
+	switch value {
+	case artifact.DispositionNotInspected:
+		return "not-inspected"
+	case artifact.DispositionIdentifiedOnly:
+		return "identified-only"
+	case artifact.DispositionMetadataOnly:
+		return "metadata-only"
+	case artifact.DispositionPartial:
+		return "partially-inspected"
+	case artifact.DispositionFullyInspected:
+		return "fully-inspected"
+	case artifact.DispositionUnsupported:
+		return "unsupported"
+	case artifact.DispositionFailed:
+		return "failed"
+	case artifact.DispositionExcluded:
+		return "excluded"
+	default:
+		return "unknown"
+	}
+}
+
+func cloneDesktopResult(input DesktopResult) DesktopResult {
+	copy := input
+	copy.Sources = append([]DesktopSourceStatus(nil), input.Sources...)
+	for i := range copy.Sources {
+		copy.Sources[i].Candidates = append([]InventoryCandidate(nil), input.Sources[i].Candidates...)
+		copy.Sources[i].Profiles = append([]DesktopProfileStatus(nil), input.Sources[i].Profiles...)
+	}
+	copy.Findings = append([]DesktopFinding(nil), input.Findings...)
+	return copy
 }
 
 func (s *Service) Progress() Progress {
@@ -511,7 +736,7 @@ func (s *Service) ExportReport() (bool, error) {
 	root := s.root
 	epoch := s.epoch
 	discovery := s.discovery
-	result := s.lastReport.Clone()
+	result := cloneDesktopResult(*s.lastReport)
 	s.mu.Unlock()
 	if s.dialogs.SaveReport == nil {
 		return false, errOperationFailed
@@ -526,7 +751,7 @@ func (s *Service) ExportReport() (bool, error) {
 	if path == "" {
 		return false, ErrSelectionCancelled
 	}
-	encoded, err := marshalRedactedResult(result)
+	encoded, err := json.Marshal(result)
 	if err != nil {
 		return false, errOperationFailed
 	}
@@ -566,6 +791,7 @@ func (s *Service) Reset() bool {
 	s.lastReport = nil
 	s.lastPolicySum = [32]byte{}
 	s.reviewed = false
+	s.snapshotReady = false
 	s.sourceIDs = nil
 	s.pathIDs = nil
 	s.epoch++
@@ -586,60 +812,59 @@ func (s *Service) OpenDocs() error {
 	return nil
 }
 
-func (s *Service) encodeAndParse(d Draft) ([]byte, exposure.Policy, error) {
-	if len(d.Classifications) == 0 || len(d.Classifications) > exposure.MaxPolicyPaths ||
-		len(d.DeclaredFlags) > exposure.MaxDeclaredFlags || len(d.FlagFormats) > exposure.MaxFlagFormats ||
-		len(d.Exceptions) > exposure.MaxPolicyExceptions {
-		return nil, exposure.Policy{}, errInvalidPolicy
+func (s *Service) encodeAndParse(d Draft) ([]byte, inspectionpolicy.Policy, error) {
+	if len(d.ChallengeName) == 0 || len(d.Classifications) == 0 || len(d.Classifications) > inspectionpolicy.MaxSources ||
+		len(d.DeclaredFlags) > inspectionpolicy.MaxDeclaredFlags || len(d.FlagFormats) > inspectionpolicy.MaxFormats {
+		return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 	}
 	s.mu.Lock()
 	sourceIDs := cloneMap(s.sourceIDs)
 	s.mu.Unlock()
-	player := make([]string, 0, len(d.Classifications))
-	author := make([]string, 0, len(d.Classifications))
+	doc := v2PolicyDocument{SchemaVersion: inspectionpolicy.SchemaV2, ChallengeName: d.ChallengeName}
+	doc.Scope.Sources = make([]v2SourceDoc, 0, len(d.Classifications))
 	for _, c := range d.Classifications {
 		path, exists := sourceIDs[c.SourceID]
 		if !exists {
-			return nil, exposure.Policy{}, errInvalidPolicy
+			return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 		}
+		source := v2SourceDoc{Path: path, Profiles: append([]string(nil), c.Profiles...)}
 		switch c.Disposition {
 		case "player":
-			player = append(player, path)
+			source.Disposition = "player_facing"
 		case "author":
-			author = append(author, path)
+			source.Disposition = "author_only"
 		default:
-			return nil, exposure.Policy{}, errInvalidPolicy
+			return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 		}
+		sort.Strings(source.Profiles)
+		doc.Scope.Sources = append(doc.Scope.Sources, source)
 	}
-	flags := make([]declaredFlagDoc, 0, len(d.DeclaredFlags))
+	doc.Flags.Declaration = d.FlagDeclaration
+	doc.Flags.DeclaredFlags = make([]declaredFlagDoc, 0, len(d.DeclaredFlags))
 	for _, value := range d.DeclaredFlags {
-		flags = append(flags, declaredFlagDoc{Value: value})
+		doc.Flags.DeclaredFlags = append(doc.Flags.DeclaredFlags, declaredFlagDoc{Value: value})
 	}
-	formats := make([]FlagFormat, len(d.FlagFormats))
-	copy(formats, d.FlagFormats)
-	exceptions := make([]exceptionDoc, len(d.Exceptions))
-	for i, exception := range d.Exceptions {
-		path, exists := sourceIDs[exception.SourceID]
-		if !exists {
-			return nil, exposure.Policy{}, errInvalidPolicy
+	doc.Flags.Formats = append([]FlagFormat(nil), d.FlagFormats...)
+	for i := range doc.Flags.Formats {
+		if doc.Flags.Formats[i].MaxBodyBytes == 0 {
+			return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 		}
-		exceptions[i] = exceptionDoc{Rule: exception.Rule, Path: path, Reason: exception.Reason}
 	}
-	data, err := yaml.Marshal(policyDocument{SchemaVersion: exposure.PolicySchemaV1, PlayerPaths: player,
-		AuthorOnly: author, DeclaredFlags: flags, FlagFormats: formats, Exceptions: exceptions})
+	data, err := yaml.Marshal(doc)
 	if err != nil || uint64(len(data)) > limits.MaxManifestBytes {
-		return nil, exposure.Policy{}, errInvalidPolicy
+		return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 	}
-	policy, err := exposure.ParsePolicy(data)
+	policy, err := inspectionpolicy.Parse(data)
 	if err != nil {
-		return nil, exposure.Policy{}, errInvalidPolicy
+		return nil, inspectionpolicy.Policy{}, errInvalidPolicy
 	}
 	return data, policy, nil
 }
 
-func policyMatchesDiscovery(p exposure.Policy, d validation.Discovery) bool {
+func policyMatchesDiscovery(p inspectionpolicy.Policy, d validation.Discovery) bool {
 	names := d.SourceNames()
-	if !d.Complete || len(p.PlayerPaths())+len(p.AuthorOnlyPaths()) != len(names) {
+	sources := p.Sources()
+	if !d.Complete || len(sources) != len(names) {
 		return false
 	}
 	seen := make(map[string]struct{}, len(names))
@@ -652,17 +877,11 @@ func policyMatchesDiscovery(p exposure.Policy, d validation.Discovery) bool {
 		}
 		seen[name] = struct{}{}
 	}
-	for _, path := range p.PlayerPaths() {
-		if _, ok := seen[path]; !ok {
+	for _, source := range sources {
+		if _, ok := seen[source.Path()]; !ok {
 			return false
 		}
-		delete(seen, path)
-	}
-	for _, path := range p.AuthorOnlyPaths() {
-		if _, ok := seen[path]; !ok {
-			return false
-		}
-		delete(seen, path)
+		delete(seen, source.Path())
 	}
 	return len(seen) == 0
 }
@@ -679,7 +898,7 @@ func (s *Service) setStage(stage string) {
 	// Never publish arbitrary strings supplied by lower layers to the frontend.
 	safe := "validating"
 	switch stage {
-	case "inventory", "snapshot", "policy_content", "manifest", "archives", "archives_content", "content", "report", "eligibility", "cancelling":
+	case "inventory", "snapshot", "identification", "raw_scan", "policy_content", "manifest", "archives", "archives_content", "content", "report", "eligibility", "cancelling":
 		safe = stage
 	}
 	s.mu.Lock()
@@ -693,14 +912,4 @@ func (s *Service) busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.active
-}
-
-func marshalRedactedResult(result report.Result) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(result); err != nil {
-		return nil, err
-	}
-	return io.ReadAll(&buffer)
 }

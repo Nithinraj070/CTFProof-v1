@@ -1,24 +1,23 @@
 # CTFProof Desktop V2.0
 
-CTFProof Desktop is a local Windows AMD64 review application for challenge authors. It uses the same validation engine as the CLI. The application validates release inputs and exports redacted reports.
+CTFProof Desktop is a local Windows AMD64 review application for challenge authors. Its manifest-less workflow uses the versioned `ctfproof.inspection/v2` owner policy and the shared Go inspection coordinator. It does not create release packages.
 
 ## Review a challenge
 
-1. Select your challenge directory. Review the file list and classify every captured file as **Player-facing** or **Author-only**. Selected ZIP archives are inspected as a unit.
-2. Enter the actual flags you explicitly declare. Flag formats and exceptions are optional. Exceptions acknowledge findings and have no effect on their severity or eligibility.
-3. Review the generated policy. You can run without saving it. If you save a policy, choose a new file outside the challenge directory. The saved YAML contains the flags you entered. Keep it private.
-4. Start validation. Read coverage, eligibility and findings separately. A complete scan can have blockers. A warning alone does not prevent eligibility. With no declared flags, the release remains ineligible.
-5. Export the redacted JSON report to a new file outside the challenge if needed.
+1. Select a challenge directory. The app securely inventories and captures a bounded preview to identify format candidates. Every discovered source must be classified as **Player-facing** or **Author-only**.
+2. Select the format profiles to request for player-facing sources. Candidate identification is bounded metadata only; it does not mean a parser is active.
+3. Enter explicitly declared flag values or confirm that the challenge has no flags. Optional literal prefix/suffix formats are bounded candidates. The app does not infer trusted flags from arbitrary YAML.
+4. Review the generated V2 policy. You can validate it in memory or save a new policy file outside the challenge directory. The file contains owner-supplied values; keep it private.
+5. Validate. The Go service recaptures the source through verified handles, binds the V2 policy to that immutable snapshot, identifies candidates and scans player-facing bytes for exact UTF-8, UTF-16LE and UTF-16BE flag representations. Matched values and sensitive path components are redacted.
+6. Review raw-byte scan status separately from format-profile coverage. Format-specific profiles remain inactive while the required Windows parser isolation is unverified. Therefore format coverage remains incomplete and release eligibility remains false. Exported JSON follows the same redaction rules.
 
-An inventory refresh clears the last report and lets you review changes before proceeding. A mismatch between discovery and secure capture fails closed. The app never extracts archives or executes challenge material. Binary media, nested archives and Git history are outside scanning scope. The scanner can miss unknown, undeclared or disguised values, and it does not validate credentials online or build packages.
+Raw-byte matching can find a literal inside binary data, including a compressed archive byte stream, but it does not parse archive members or establish archive coverage. A no-match result does not mean a file format was fully inspected. Nested archives, packet structure, PDF/Office content, image metadata, memory structures, executable behavior and Git history are not inspected by this V2 workflow. CTFProof does not execute challenge content, validate credentials online or build packages.
 
-## Run a packaged build
-
-Use 64-bit Windows with the **Microsoft Edge WebView2 Runtime**. Extract the ZIP and launch the executable. Preview builds are unsigned unless explicitly stated. Check the ZIP or EXE against the matching entry in SHA256SUMS.txt with PowerShell's Get-FileHash -Algorithm SHA256; the checksum checks bytes against the list.
+An inventory refresh clears the last report. Validation fails closed if secure capture, policy binding or raw scanning is incomplete. The workflow does not claim an atomic whole-directory snapshot; it scans the captured bytes bound to the validated V2 policy.
 
 ## Build from source
 
-Use Go 1.27.4, Node.js 24, and PowerShell 7. Run these commands from the repository root. Desktop dependencies use the module and lockfile in desktop; the CLI's vendored workflow is separate.
+Use Windows AMD64, Go 1.27.4, Node.js 24 and PowerShell 7. Frontend dependencies are pinned by `desktop/frontend/package-lock.json`; the Desktop module is separate from the CLI's root vendor-mode build.
 
 ~~~powershell
 npm --prefix desktop/frontend ci
@@ -30,10 +29,8 @@ Push-Location desktop
 go test -mod=readonly -tags production ./...
 go vet -mod=readonly -tags production ./...
 Pop-Location
-
-pwsh -NoProfile -File desktop/package.ps1 -OutputDirectory C:\Projects\CTFProof-desktop-v2-review\distribution
 ~~~
 
-Choose a new output directory outside the repository. Packaging builds the executable from the bundled frontend and generates the ZIP and checksums. The initial dependency install requires network access. No Wails nightly CLI or dev proxy is needed for the production build.
+The first dependency installation requires the pinned packages to be available locally or through npm. Choose a new output directory outside the repository when using `desktop/package.ps1`; the script creates build outputs, a ZIP and checksums there.
 
 See [the security and integration boundary](ARCHITECTURE.md) and [applicable third-party licences](THIRD_PARTY_NOTICES.md).

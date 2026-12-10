@@ -119,6 +119,9 @@ h1,h2,p { margin-top:0; }
 .toggle button:hover { color:#e0ddd4; }
 .toggle button.selected { border-color:#9b7441; color:#e0bd88; background:#2a241b; }
 .toggle button.author { border-color:#648069; color:#b4cab0; background:#202820; }
+.declaration-choice { margin:12px 0; }
+.profile-select { display:flex; flex-direction:column; gap:5px; margin-top:8px; color:#919a93; font-size:9px; }
+.profile-select select { min-width:170px; max-width:320px; min-height:82px; padding:5px 8px; color:#e3ded3; background:#101415; border:1px solid #394140; }
 .table-empty { padding:24px; text-align:center; color:#9ba19c; font-size:12px; }
 .scope-note { border-left:2px solid #7e755d; margin:14px 0; padding:9px 12px; background:#1b1e1d; color:#969c96; font-size:10px; line-height:1.55; }
 .scope-note b { color:#d9cead; }

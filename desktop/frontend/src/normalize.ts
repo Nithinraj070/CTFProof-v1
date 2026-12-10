@@ -13,6 +13,7 @@ export function normalizeInventory(input: Inventory | null | undefined): Invento
       path: typeof file.path === "string" ? file.path : "[REDACTED]",
       size: Number.isFinite(file.size) ? file.size : 0,
       warnings: Array.isArray(file.warnings) ? file.warnings.filter((item): item is string => typeof item === "string") : [],
+      candidates: Array.isArray(file.candidates) ? file.candidates.filter(Boolean) : [],
     })) : [],
   };
 }
@@ -20,10 +21,11 @@ export function normalizeInventory(input: Inventory | null | undefined): Invento
 export function normalizeDraft(input: Draft | null | undefined): Draft {
   const value = input ?? ({} as Draft);
   return {
-    classifications: Array.isArray(value.classifications) ? value.classifications.filter(Boolean) : [],
+    challenge_name: typeof value.challenge_name === "string" ? value.challenge_name : "",
+    flag_declaration: value.flag_declaration === "known" || value.flag_declaration === "no_flag" ? value.flag_declaration : "",
+    classifications: Array.isArray(value.classifications) ? value.classifications.filter(Boolean).map(item => ({ ...item, profiles: Array.isArray(item.profiles) ? item.profiles.filter((profile): profile is string => typeof profile === "string") : [] })) : [],
     declared_flags: Array.isArray(value.declared_flags) ? value.declared_flags.filter((item): item is string => typeof item === "string") : [],
     flag_formats: Array.isArray(value.flag_formats) ? value.flag_formats.filter(Boolean) : [],
-    exceptions: Array.isArray(value.exceptions) ? value.exceptions.filter(Boolean) : [],
   };
 }
 
@@ -35,19 +37,19 @@ export function normalizeReview(input: PolicyReview | null | undefined): PolicyR
 export function normalizeResult(input: ValidationResult | null | undefined): ValidationResult {
   if (!input) throw new Error("Validation returned no result.");
   const value = input;
-  const exposure = value.exposure;
   return {
     ...value,
+    status: value.status === "complete" || value.status === "partial" ? value.status : "incomplete",
+    coverage_complete: value.coverage_complete === true,
+    raw_byte_scan_complete: value.raw_byte_scan_complete === true,
+    detection_run: value.detection_run === true,
+    release_eligible: false,
+    sources: Array.isArray(value.sources) ? value.sources.filter(Boolean).map(source => ({
+      ...source,
+      path: typeof source.path === "string" ? source.path : "[REDACTED]",
+      candidates: Array.isArray(source.candidates) ? source.candidates.filter(Boolean) : [],
+      profiles: Array.isArray(source.profiles) ? source.profiles.filter(Boolean) : [],
+    })) : [],
     findings: Array.isArray(value.findings) ? value.findings.filter(Boolean) : [],
-    release_eligibility_reasons: Array.isArray(value.release_eligibility_reasons) ? value.release_eligibility_reasons.filter((item): item is string => typeof item === "string") : [],
-    exposure: exposure ? {
-      ...exposure,
-      findings: Array.isArray(exposure.findings) ? exposure.findings.filter(Boolean) : [],
-      sources: Array.isArray(exposure.sources) ? exposure.sources.filter(Boolean) : [],
-      members: {
-        ...exposure.members,
-        items: Array.isArray(exposure.members?.items) ? exposure.members.items.filter(Boolean) : [],
-      },
-    } : undefined,
   };
 }

@@ -5,16 +5,16 @@ import (
 	"strings"
 	"testing"
 
-	"ctfproof.local/ctfproof/internal/exposure"
-	"ctfproof.local/ctfproof/internal/report"
+	"ctfproof.local/ctfproof/internal/inspectionpolicy"
 )
 
 func validDraft() Draft {
 	return Draft{
-		Classifications: []Classification{{SourceID: "valid-id", Disposition: "player"}},
+		ChallengeName:   "Synthetic challenge",
+		FlagDeclaration: "known",
+		Classifications: []Classification{{SourceID: "valid-id", Disposition: "player", Profiles: []string{"text-v1"}}},
 		DeclaredFlags:   []string{"SYNTHETIC_CANARY{never-report}"},
 		FlagFormats:     []FlagFormat{},
-		Exceptions:      []Exception{},
 	}
 }
 
@@ -25,8 +25,8 @@ func TestDraftIsRevalidatedAndCanonicalPolicyParses(t *testing.T) {
 	if err != nil {
 		t.Fatal("valid synthetic policy rejected")
 	}
-	parsed, err := exposure.ParsePolicy(data)
-	if err != nil || len(parsed.PlayerPaths()) != 1 || len(parsed.DeclaredFlags()) != 1 {
+	parsed, err := inspectionpolicy.Parse(data)
+	if err != nil || parsed.SourceCount() != 1 || parsed.DeclaredFlagCount() != 1 {
 		t.Fatal("canonical policy did not parse")
 	}
 	if _, err := policy.CanonicalDigest(); err != nil {
@@ -39,8 +39,8 @@ func TestDraftRejectsInvalidAndOversizedValuesWithoutEcho(t *testing.T) {
 	service.sourceIDs = map[string]string{"bad-id": "../secret.txt", "valid-id": "challenge.yml"}
 	canary := "SYNTHETIC_POLICY_CANARY"
 	tests := []Draft{
-		{Classifications: []Classification{{SourceID: "bad-id", Disposition: "player"}}, DeclaredFlags: []string{canary}},
-		{Classifications: []Classification{{SourceID: "valid-id", Disposition: "unexpected"}}, DeclaredFlags: []string{canary}},
+		{ChallengeName: "Synthetic", FlagDeclaration: "known", Classifications: []Classification{{SourceID: "bad-id", Disposition: "player", Profiles: []string{"text-v1"}}}, DeclaredFlags: []string{canary}},
+		{ChallengeName: "Synthetic", FlagDeclaration: "known", Classifications: []Classification{{SourceID: "valid-id", Disposition: "unexpected"}}, DeclaredFlags: []string{canary}},
 	}
 	for _, draft := range tests {
 		_, _, err := service.encodeAndParse(draft)
@@ -52,7 +52,7 @@ func TestDraftRejectsInvalidAndOversizedValuesWithoutEcho(t *testing.T) {
 
 func TestReviewSummaryNeverContainsPolicyValues(t *testing.T) {
 	canary := "FLAG_REVIEW_CANARY_7391"
-	policy, err := exposure.ParsePolicy([]byte("schema_version: ctfproof.exposure/v1\nplayer_paths: [challenge.yml]\nauthor_only_paths: []\ndeclared_flags:\n  - value: " + canary + "\nflag_formats: []\n"))
+	policy, err := inspectionpolicy.Parse([]byte("schema_version: ctfproof.inspection/v2\nchallenge_name: Synthetic\nscope:\n  sources:\n    - path: challenge.txt\n      disposition: player_facing\n      profiles: [text-v1]\nflags:\n  declaration: known\n  declared_flags:\n    - value: " + canary + "\n  formats: []\n"))
 	if err != nil {
 		t.Fatal("synthetic policy rejected")
 	}
@@ -63,12 +63,12 @@ func TestReviewSummaryNeverContainsPolicyValues(t *testing.T) {
 }
 
 func TestRedactedReportEncodingHasStableCLIJSONShape(t *testing.T) {
-	encoded, err := marshalRedactedResult(report.Result{SchemaVersion: report.SchemaVersionV1, Status: report.StatusIncomplete})
+	encoded, err := json.Marshal(DesktopResult{Schema: "ctfproof.desktop-report/v2", Status: "incomplete"})
 	if err != nil {
 		t.Fatal("report encoding failed")
 	}
-	if !strings.HasSuffix(string(encoded), "\n") || strings.Contains(string(encoded), "<") {
-		t.Fatal("report JSON does not match CLI encoder conventions")
+	if strings.Contains(string(encoded), "<") || !strings.Contains(string(encoded), "coverage_complete") {
+		t.Fatal("desktop V2 report JSON is missing expected safe fields")
 	}
 }
 
@@ -93,7 +93,7 @@ func TestInventoryIdentifiersDoNotExposeSourceNames(t *testing.T) {
 	if byID[id] != name || id == name {
 		t.Fatal("opaque identifier mapping is invalid")
 	}
-	draft := Draft{Classifications: []Classification{{SourceID: id, Disposition: "player"}}}
+	draft := Draft{ChallengeName: "Synthetic", FlagDeclaration: "no_flag", Classifications: []Classification{{SourceID: id, Disposition: "player", Profiles: []string{"text-v1"}}}}
 	encoded, err := json.Marshal(draft)
 	if err != nil || strings.Contains(string(encoded), name) || strings.Contains(string(encoded), "GH_TOKEN_CANARY") {
 		t.Fatal("raw source name escaped through policy transport DTO")
