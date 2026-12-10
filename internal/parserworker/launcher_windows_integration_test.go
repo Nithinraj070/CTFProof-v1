@@ -5,7 +5,9 @@ package parserworker
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -15,8 +17,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
+)
+
+var (
+	procNetworkIsolationGetAppContainerConfig = windows.NewLazySystemDLL("FirewallAPI.dll").NewProc("NetworkIsolationGetAppContainerConfig")
+	procGetProcessHeap                        = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHeap")
+	procHeapFree                              = windows.NewLazySystemDLL("kernel32.dll").NewProc("HeapFree")
 )
 
 func TestWindowsAppContainerWorkerLaunchVerifiesTokenAndJob(t *testing.T) {
@@ -144,11 +153,16 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	if localAddress != "" {
 		local = startNetworkProbeEndpoint(t, "tcp4", net.JoinHostPort(localAddress, "0"))
 	}
+	dns := startSyntheticDNSProbeEndpoint(t)
+	if dns == nil {
+		t.Fatal("could not create controlled synthetic DNS endpoint")
+	}
 	for _, endpoint := range []*networkProbeEndpoint{ipv4, ipv6, local} {
 		if endpoint != nil {
 			verifyEndpointAvailableFromParent(t, endpoint)
 		}
 	}
+	verifySyntheticDNSFromParent(t, dns)
 
 	workerTemp := t.TempDir()
 	workerPath := filepath.Join(workerTemp, "ctfproof-parser-worker.exe")
@@ -160,6 +174,7 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 		"-X=main.probeAddressB64=" + base64.StdEncoding.EncodeToString([]byte(ipv4.listener.Addr().String())),
 		"-X=main.probeIPv6B64=" + encodeProbeAddress(ipv6),
 		"-X=main.probeLocalB64=" + encodeProbeAddress(local),
+		"-X=main.probeDNSB64=" + base64.StdEncoding.EncodeToString([]byte(dns.packetConn.LocalAddr().String())),
 	}, " ")
 	build := exec.Command(goExe, "build", "-mod=vendor", "-ldflags", ldflags, "-o", workerPath,
 		"./internal/parserworker/testdata/isolationprobe")
@@ -180,6 +195,16 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	}
 	profileSID := lease.SID
 	profileName := lease.Name
+	exemptions, err := currentLoopbackExemptions()
+	if err != nil {
+		t.Fatalf("query loopback exemption configuration for the disposable profile: %v", err)
+	}
+	for _, exemptSID := range exemptions {
+		if exemptSID == profileSID.String() {
+			t.Fatal("the disposable worker profile is present in the loopback exemption list")
+		}
+	}
+	t.Logf("queried loopback exemption list while the worker profile existed; count=%d; worker SID absent", len(exemptions))
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +250,7 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	if !strings.HasPrefix(result.Response.FailureCode, networkPrefix) || !strings.HasSuffix(result.Response.FailureCode, childSuffix) {
 		t.Fatalf("unexpected synthetic isolation API outcomes: %q", result.Response.FailureCode)
 	}
-	tail := strings.TrimSuffix(strings.TrimPrefix(result.Response.FailureCode, networkPrefix), childSuffix)
+	tail := strings.TrimPrefix(result.Response.FailureCode, networkPrefix)
 	network4, tail, ok := strings.Cut(tail, "-net6-")
 	if !ok {
 		t.Fatalf("IPv6 network probe outcome missing: %q", result.Response.FailureCode)
@@ -234,10 +259,18 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	if !ok {
 		t.Fatalf("local-interface network probe outcome missing: %q", result.Response.FailureCode)
 	}
-	localStatus := tail
+	localStatus, dnsTail, ok := strings.Cut(tail, "-dns-")
+	if !ok {
+		t.Fatalf("synthetic DNS probe outcome missing: %q", result.Response.FailureCode)
+	}
+	dnsStatus := strings.TrimSuffix(dnsTail, childSuffix)
+	if dnsStatus == dnsTail {
+		t.Fatalf("unexpected synthetic child-process outcome: %q", result.Response.FailureCode)
+	}
 	verifyNetworkProbeResult(t, "IPv4 loopback", ipv4, network4)
 	verifyNetworkProbeResult(t, "IPv6 loopback", ipv6, network6)
 	verifyNetworkProbeResult(t, "local-interface address", local, localStatus)
+	verifySyntheticDNSProbeResult(t, dns, dnsStatus)
 	if network4 == "allowed" || network6 == "allowed" || localStatus == "allowed" {
 		t.Log("one or more host-side TCP endpoints were reachable; AppContainer network denial is not established")
 	}
@@ -491,6 +524,210 @@ func firstLocalIPv4(t *testing.T) string {
 		}
 	}
 	return ""
+}
+
+type syntheticDNSProbeEndpoint struct {
+	packetConn net.PacketConn
+	queries    chan struct{}
+}
+
+func startSyntheticDNSProbeEndpoint(t *testing.T) *syntheticDNSProbeEndpoint {
+	t.Helper()
+	packetConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Logf("could not create controlled synthetic DNS endpoint: %v", err)
+		return nil
+	}
+	endpoint := &syntheticDNSProbeEndpoint{packetConn: packetConn, queries: make(chan struct{}, 32)}
+	t.Cleanup(func() { _ = packetConn.Close() })
+	go func() {
+		buffer := make([]byte, 1232)
+		for {
+			n, source, readErr := packetConn.ReadFrom(buffer)
+			if readErr != nil {
+				return
+			}
+			response := syntheticDNSAnswer(buffer[:n])
+			if len(response) == 0 {
+				continue
+			}
+			if _, writeErr := packetConn.WriteTo(response, source); writeErr != nil {
+				continue
+			}
+			endpoint.queries <- struct{}{}
+		}
+	}()
+	return endpoint
+}
+
+func syntheticDNSAnswer(query []byte) []byte {
+	if len(query) < 17 || binary.BigEndian.Uint16(query[4:6]) != 1 {
+		return nil
+	}
+	offset := 12
+	for {
+		if offset >= len(query) {
+			return nil
+		}
+		labelLength := int(query[offset])
+		offset++
+		if labelLength == 0 {
+			break
+		}
+		if labelLength > 63 || offset+labelLength > len(query) {
+			return nil
+		}
+		offset += labelLength
+	}
+	questionEnd := offset + 4
+	if questionEnd > len(query) {
+		return nil
+	}
+	queryType := binary.BigEndian.Uint16(query[offset : offset+2])
+	var address []byte
+	switch queryType {
+	case 1:
+		address = []byte{192, 0, 2, 1}
+	case 28:
+		address = []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+	default:
+		return nil
+	}
+	answer := make([]byte, questionEnd+12+len(address))
+	copy(answer[:2], query[:2])
+	binary.BigEndian.PutUint16(answer[2:4], 0x8180)
+	binary.BigEndian.PutUint16(answer[4:6], 1)
+	binary.BigEndian.PutUint16(answer[6:8], 1)
+	copy(answer[12:questionEnd], query[12:questionEnd])
+	offset = questionEnd
+	answer[offset], answer[offset+1] = 0xc0, 0x0c
+	offset += 2
+	binary.BigEndian.PutUint16(answer[offset:offset+2], queryType)
+	binary.BigEndian.PutUint16(answer[offset+2:offset+4], 1)
+	binary.BigEndian.PutUint32(answer[offset+4:offset+8], 1)
+	binary.BigEndian.PutUint16(answer[offset+8:offset+10], uint16(len(address)))
+	copy(answer[offset+10:], address)
+	return answer
+}
+
+func lookupSyntheticDNS(server string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			dialer := net.Dialer{Timeout: time.Second}
+			return dialer.DialContext(ctx, network, server)
+		},
+	}
+	return resolver.LookupHost(ctx, "ctfproof-isolation.invalid.")
+}
+
+func verifySyntheticDNSFromParent(t *testing.T, endpoint *syntheticDNSProbeEndpoint) {
+	t.Helper()
+	addresses, err := lookupSyntheticDNS(endpoint.packetConn.LocalAddr().String())
+	if err != nil || !containsString(addresses, "192.0.2.1") {
+		t.Fatalf("controlled synthetic DNS endpoint failed its parent preflight: addresses=%v error=%v", addresses, err)
+	}
+	select {
+	case <-endpoint.queries:
+	case <-time.After(time.Second):
+		t.Fatal("parent-side DNS preflight did not reach the controlled resolver")
+	}
+	for {
+		select {
+		case <-endpoint.queries:
+		default:
+			return
+		}
+	}
+}
+
+func verifySyntheticDNSProbeResult(t *testing.T, endpoint *syntheticDNSProbeEndpoint, result string) {
+	t.Helper()
+	if result == "resolved" {
+		select {
+		case <-endpoint.queries:
+			t.Log("worker resolved the reserved .invalid name through the controlled loopback DNS responder")
+		case <-time.After(time.Second):
+			t.Fatal("worker reported DNS success but no query reached the controlled resolver")
+		}
+		return
+	}
+	if result == "timeout" {
+		t.Log("controlled DNS query timed out; DNS denial is not established")
+		return
+	}
+	t.Fatalf("worker did not resolve the synthetic name through the controlled DNS responder: %q", result)
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func currentLoopbackExemptions() (exemptions []string, retErr error) {
+	var count uint32
+	var entries *windows.SIDAndAttributes
+	status, _, _ := procNetworkIsolationGetAppContainerConfig.Call(
+		uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&entries)))
+	if status != 0 {
+		return nil, fmt.Errorf("NetworkIsolationGetAppContainerConfig returned %d", uint32(status))
+	}
+	if entries != nil {
+		defer func() {
+			if err := freeLoopbackExemptionBuffer(entries, count); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+		}()
+	}
+	if count > 4096 || (count > 0 && entries == nil) {
+		return nil, errors.New("NetworkIsolationGetAppContainerConfig returned an invalid SID list")
+	}
+	items := unsafe.Slice(entries, int(count))
+	exemptions = make([]string, 0, count)
+	for _, item := range items {
+		if item.Sid == nil {
+			return nil, errors.New("NetworkIsolationGetAppContainerConfig returned a null SID")
+		}
+		exemptions = append(exemptions, item.Sid.String())
+	}
+	return exemptions, nil
+}
+
+func freeLoopbackExemptionBuffer(entries *windows.SIDAndAttributes, count uint32) error {
+	if entries == nil {
+		if count != 0 {
+			return errors.New("cannot free a null loopback exemption list with a non-zero count")
+		}
+		return nil
+	}
+	heap, _, _ := procGetProcessHeap.Call()
+	if heap == 0 {
+		return errors.New("GetProcessHeap returned a null handle")
+	}
+	base := uintptr(unsafe.Pointer(entries))
+	var freeErr error
+	if count > 4096 {
+		freeErr = errors.New("refusing to walk an oversized loopback exemption list")
+	} else {
+		items := unsafe.Slice(entries, int(count))
+		for _, item := range items {
+			if item.Sid != nil {
+				if result, _, _ := procHeapFree.Call(heap, 0, uintptr(unsafe.Pointer(item.Sid))); result == 0 {
+					freeErr = errors.Join(freeErr, errors.New("HeapFree failed for a loopback exemption SID"))
+				}
+			}
+		}
+	}
+	if result, _, _ := procHeapFree.Call(heap, 0, base); result == 0 {
+		freeErr = errors.Join(freeErr, errors.New("HeapFree failed for the loopback exemption list"))
+	}
+	return freeErr
 }
 
 func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() error, bool, error) {

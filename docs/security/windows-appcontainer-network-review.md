@@ -4,7 +4,7 @@ Date: 2026-12-10
 
 Branch: `codex/format-aware-inspection`
 
-Reviewed commit: `0a287f570ceae59ca332300ab96a6e1b942b633d`
+Reviewed base commit: `0bcc628ac0c69c7346687b804be3945c88e43cfc` (plus the local synthetic DNS and exemption-query changes described in this update).
 
 This review records the Windows-specific evidence collected while evaluating the parser-worker boundary. It is an engineering review of the current implementation, not an external audit or security certification. The worker remains diagnostic-only, and parser activation remains disabled.
 
@@ -12,12 +12,13 @@ This review records the Windows-specific evidence collected while evaluating the
 
 - Windows 10 Home Single Language, version 26H2, AMD64, build 26300.10248.
 - Go 1.27.5, Windows/AMD64.
-- Focused command: `go test -mod=vendor -timeout=120s ./internal/parserworker -run '^TestWindowsAppContainerFilesystemAndChildProcessBoundaries$' -count=1 -v`.
+- Focused command: with `CTFPROOF_ENABLE_APPCONTAINER_TESTS=1`, `go test -mod=vendor -timeout=120s ./internal/parserworker -run '^TestWindowsAppContainerFilesystemAndChildProcessBoundaries$' -count=1 -v` — process exited 0. The test passed as a diagnostic, while proving that required network-denial behavior fails on this host.
 - Full regression: `go test -mod=vendor -timeout=240s ./...` — passed all packages.
-- Static analysis: `go vet -mod=vendor ./...` — passed.
-- Build: `go build -mod=vendor ./...` — passed with isolated temporary Go caches.
-- Bounded protocol fuzz: `go test -mod=vendor ./internal/parserworker -run '^$' -fuzz '^FuzzReadResponse$' -fuzztime=5s` — passed 241,356 executions.
-- The test was run with `CTFPROOF_ENABLE_APPCONTAINER_TESTS=1`, offline module settings, and a synthetic worker built from `internal/parserworker/testdata/isolationprobe`.
+- Static analysis: `go vet -mod=vendor ./...` — passed after replacing unsafe pointer arithmetic in the exemption-list cleanup helper with bounded `unsafe.Slice` indexing.
+- Build: `go build -mod=vendor ./...` — passed.
+- Bounded protocol fuzz: `go test -mod=vendor ./internal/parserworker -run '^$' -fuzz '^FuzzReadResponse$' -fuzztime=5s` — passed 44,350 executions (the fuzz runner ended after approximately 6.5 seconds).
+- All Go commands used `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOSUMDB=off`, and a task-specific temporary `GOCACHE`/`GOPATH`, so dependencies were not downloaded.
+- The AppContainer test built and ran only the synthetic worker from `internal/parserworker/testdata/isolationprobe`; it used a disposable current-user profile and a temporary DACL on that test executable, then restored and verified the changed descriptor state and deleted the profile. No external network endpoint or challenge executable was used.
 - No challenge executable, production parser, or external network endpoint was used.
 
 ## Network diagnosis
@@ -30,13 +31,14 @@ This review records the Windows-specific evidence collected while evaluating the
 | IPv4 loopback (`127.0.0.1`) | Connection succeeded; the parent listener accepted it | The host did not deny this worker-to-host loopback path. |
 | IPv6 loopback (`::1`) | Connection succeeded; the parent listener accepted it | The host did not deny this worker-to-host IPv6 loopback path. |
 | Local-interface IPv4 address | Connection succeeded; the parent listener bound to an address assigned to this host and accepted it | The worker reached a host-side endpoint through a non-loopback local address. This did not traverse a separate LAN device. |
-| `NetworkIsolationGetAppContainerConfig` | Success, zero configured loopback-exempt SIDs at query time | No configured global loopback exemption was reported by this API. The ephemeral test profile was deleted after the test. |
-| Windows Defender Firewall | Domain, Private, and Public profiles enabled; `netsh advfirewall` reported inbound block and outbound allow defaults | Firewall being enabled did not prevent the observed loopback connection. This does not identify the WFP decision for the probe flow. |
+| Synthetic DNS lookup | Worker resolved a reserved `.invalid` name through a controlled UDP responder at loopback; the parent preflighted the same responder and confirmed the query reached it | Confirms AppContainer worker DNS-capable code can reach this controlled local resolver. The custom resolver was pinned to loopback and no external DNS server was contacted. |
+| `NetworkIsolationGetAppContainerConfig` | Read-only query succeeded while the disposable worker profile existed; returned count zero and the worker SID was absent | No global loopback exemption was reported. The temporary profile was deleted after the test. |
+| Windows Defender Firewall | Domain, Private, and Public profiles enabled; `netsh advfirewall` reported inbound block and outbound allow defaults | Firewall being enabled did not prevent the observed controlled connections. This does not identify the WFP decision for each probe flow. |
 | `CheckNetIsolation.exe LoopbackExempt -s` | Access denied without elevation | This command did not provide an independent exemption listing in the ordinary test context. No exemption was added. |
 
 The cause of the successful host-loopback connection is **unresolved**. The available evidence rules out an observed non-empty `TokenCapabilities` array and a reported global loopback-exemption entry, but does not identify the effective Windows Filtering Platform rule or explain the behavior of this unpackaged `CreateProcessW` AppContainer on this build. No firewall, loopback, or network-isolation settings were changed to force a desired result.
 
-The three controlled local endpoints were preflighted from the parent process before the worker probe. The worker connected to all three. External egress against a controlled endpoint and DNS traffic have not been tested; no external endpoint was contacted. A timeout or unavailable endpoint would not count as proof of denial.
+The three controlled TCP endpoints and the synthetic DNS responder were preflighted from the parent process before the worker probe. The worker connected to each. External egress against a controlled endpoint and external DNS behavior have not been tested; no external endpoint was contacted. A timeout or unavailable endpoint would not count as proof of denial.
 
 Microsoft documents that AppContainer capabilities govern network access and that loopback exemptions are a separate setting. See [AppContainer implementation](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer), [NetworkIsolationGetAppContainerConfig](https://learn.microsoft.com/en-us/windows/win32/api/networkisolation/nf-networkisolation-networkisolationgetappcontainerconfig), and [Windows Firewall AppContainer troubleshooting](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/troubleshooting-uwp-firewall). The observed result on this host does not meet the project requirement to demonstrate that all network paths are denied.
 
@@ -60,7 +62,7 @@ Microsoft documents that AppContainer capabilities govern network access and tha
 
 ## Severity findings
 
-- **Critical — network boundary failed:** a synthetic worker connected to separate host-side IPv4 loopback, IPv6 loopback, and local-interface listeners with an empty `TokenCapabilities` array. Network-denial acceptance criteria fail. Do not activate complex parsers or treat this launcher as a no-network boundary.
+- **Critical — network boundary failed:** a synthetic worker connected to separate host-side IPv4 loopback, IPv6 loopback, and local-interface listeners, and sent a controlled DNS query, with an empty `TokenCapabilities` array. Network-denial acceptance criteria fail. Do not activate complex parsers or treat this launcher as a no-network boundary.
 - **High — worker trust/deployment unproven:** launch configuration does not establish a trusted binary identity or protected directory; executable replacement and adjacent DLL substitution have not been ruled out for a production installation.
 - **High — isolation scope incomplete:** only selected file and process boundaries have been exercised. No full filesystem/registry boundary review or complete Windows Filtering Platform decision trace was collected.
 - **Medium — failure-path coverage incomplete:** several native API and cleanup failures listed in the task have no deterministic failure-injection tests.

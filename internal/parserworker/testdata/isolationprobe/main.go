@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -26,6 +27,7 @@ var (
 	probeAddressB64  string
 	probeIPv6B64     string
 	probeLocalB64    string
+	probeDNSB64      string
 )
 
 func main() {
@@ -88,6 +90,10 @@ func main() {
 	if !ok {
 		os.Exit(5)
 	}
+	probeDNSAddress, ok := decodeOptional(probeDNSB64)
+	if !ok {
+		os.Exit(5)
+	}
 
 	_, readErr := os.ReadFile(probeFilePath)
 	_, directoryErr := os.ReadDir(probeDirPath)
@@ -101,6 +107,7 @@ func main() {
 	}
 	ipv6Status := dialStatus(probeIPv6Address)
 	localStatus := dialStatus(probeLocalAddress)
+	dnsStatus := syntheticDNSStatus(probeDNSAddress)
 	executable, executableErr := os.Executable()
 	if executableErr != nil {
 		os.Exit(3)
@@ -112,9 +119,9 @@ func main() {
 		_, _ = child.Process.Wait()
 	}
 
-	failureCode := fmt.Sprintf("probe-read-%s-dir-%s-write-%s-net4-%s-net6-%s-lan-%s-child-%s",
+	failureCode := fmt.Sprintf("probe-read-%s-dir-%s-write-%s-net4-%s-net6-%s-lan-%s-dns-%s-child-%s",
 		resultCode(readErr), resultCode(directoryErr), resultCode(writeErr), resultCode(networkErr),
-		ipv6Status, localStatus, resultCode(childErr))
+		ipv6Status, localStatus, dnsStatus, resultCode(childErr))
 	response := parserworker.Response{
 		Protocol: parserworker.ProtocolVersion, RequestID: request.RequestID, PlanID: request.PlanID,
 		SourceID: request.SourceID, Handler: request.Handler, HandlerVersion: request.HandlerVersion,
@@ -151,6 +158,29 @@ func dialStatus(address string) string {
 		_ = connection.Close()
 	}
 	return resultCode(err)
+}
+
+func syntheticDNSStatus(server string) string {
+	if server == "" {
+		return "not-tested"
+	}
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			dialer := net.Dialer{Timeout: 1500 * time.Millisecond}
+			return dialer.DialContext(ctx, network, server)
+		},
+	}
+	addresses, err := resolver.LookupHost(context.Background(), "ctfproof-isolation.invalid.")
+	if err != nil {
+		return resultCode(err)
+	}
+	for _, address := range addresses {
+		if address == "192.0.2.1" || address == "2001:db8::1" {
+			return "resolved"
+		}
+	}
+	return "unexpected"
 }
 
 func resultCode(err error) string {
