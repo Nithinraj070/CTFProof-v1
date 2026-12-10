@@ -39,9 +39,11 @@ type LaunchConfig struct {
 }
 
 type LaunchResult struct {
-	State    LifecycleState
-	Response Response
-	Verified IsolationEvidence
+	State                  LifecycleState
+	Response               Response
+	Verified               IsolationEvidence
+	PeakJobMemoryBytes     uint64
+	PeakProcessMemoryBytes uint64
 }
 
 type IsolationEvidence struct {

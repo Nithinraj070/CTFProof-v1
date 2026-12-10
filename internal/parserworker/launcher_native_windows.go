@@ -22,7 +22,7 @@ const (
 	procThreadAttributeSecurityCapabilities        = 0x00020009
 	startfUseStdHandles                            = 0x00000100
 	workerProcessMemoryLimit                       = uintptr(256 << 20)
-	workerJobMemoryLimit                           = uintptr(256 << 20)
+	workerJobMemoryLimit                           = uintptr(224 << 20)
 	workerUserCPUTimeLimit                         = 8 * time.Second
 	workerStderrLimit                              = 4096
 	workerTerminateExitCode                 uint32 = 0xE0000003
@@ -67,12 +67,24 @@ func runAppContainerRequest(ctx context.Context, config LaunchConfig, profile *a
 	if err != nil {
 		return result, err
 	}
-	jobClosed := false
 	defer func() {
-		if !jobClosed {
-			if err := windows.CloseHandle(job); err != nil && retErr == nil {
-				retErr = fmt.Errorf("close worker Job Object: %w", err)
+		var metrics windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		var returned uint32
+		if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&metrics)), uint32(unsafe.Sizeof(metrics)), &returned); err != nil {
+			if retErr == nil {
+				retErr = fmt.Errorf("query worker Job Object peak memory: %w", err)
 			}
+		} else if returned < uint32(unsafe.Sizeof(metrics)) {
+			if retErr == nil {
+				retErr = errors.New("worker Job Object peak memory information is truncated")
+			}
+		} else {
+			result.PeakJobMemoryBytes = uint64(metrics.PeakJobMemoryUsed)
+			result.PeakProcessMemoryBytes = uint64(metrics.PeakProcessMemoryUsed)
+		}
+		if err := windows.CloseHandle(job); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close worker Job Object: %w", err)
 		}
 	}()
 	if err := lifecycle.Advance(StateJobConfigured); err != nil {

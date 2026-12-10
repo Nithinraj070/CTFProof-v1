@@ -5,6 +5,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -30,7 +31,35 @@ func main() {
 		return
 	}
 	request, err := parserworker.ReadRequest(os.Stdin)
-	if err != nil || request.Handler != "probe-all" {
+	if err != nil {
+		os.Exit(2)
+	}
+	switch request.Handler {
+	case "probe-crash":
+		os.Exit(23)
+	case "probe-malformed":
+		_, _ = os.Stdout.Write([]byte("malformed synthetic response"))
+		return
+	case "probe-timeout":
+		for {
+			time.Sleep(time.Second)
+		}
+	case "probe-memory":
+		for {
+			chunk := make([]byte, 1<<20)
+			chunk[0] = byte(len(probeMemorySink))
+			probeMemorySink = append(probeMemorySink, chunk)
+			if len(probeMemorySink)%16 == 0 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	case "probe-cpu":
+		block := []byte("synthetic bounded CPU probe")
+		for {
+			probeSink = sha256.Sum256(block)
+		}
+	case "probe-all":
+	default:
 		os.Exit(2)
 	}
 	probeFilePath, ok := decode(probeFilePathB64)
@@ -83,6 +112,9 @@ func main() {
 		os.Exit(4)
 	}
 }
+
+var probeSink [sha256.Size]byte
+var probeMemorySink [][]byte
 
 func decode(value string) (string, bool) {
 	decoded, err := base64.StdEncoding.DecodeString(value)

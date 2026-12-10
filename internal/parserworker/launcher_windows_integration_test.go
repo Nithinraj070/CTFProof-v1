@@ -247,6 +247,123 @@ func TestWindowsAppContainerFilesystemAndChildProcessBoundaries(t *testing.T) {
 	managerClosed = true
 }
 
+func TestWindowsAppContainerFailuresTerminateAndCleanUp(t *testing.T) {
+	requireAppContainerProbe(t)
+	goExe := filepath.Join(runtime.GOROOT(), "bin", "go.exe")
+	if _, err := os.Stat(goExe); err != nil {
+		t.Skip("Go executable is not available at the active GOROOT")
+	}
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("test source location unavailable")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "..", ".."))
+	workerTemp := t.TempDir()
+	workerPath := filepath.Join(workerTemp, "ctfproof-parser-worker.exe")
+	build := exec.Command(goExe, "build", "-mod=vendor", "-o", workerPath, "./internal/parserworker/testdata/isolationprobe")
+	build.Dir = root
+	build.Env = []string{
+		"SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + os.Getenv("PATH"),
+		"TMP=" + workerTemp, "TEMP=" + workerTemp, "GOCACHE=" + filepath.Join(workerTemp, "gocache"),
+		"GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off",
+	}
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("offline synthetic lifecycle-probe build failed: %v (%s)", err, string(output))
+	}
+
+	manager := newAppContainerProfileManager()
+	lease, err := manager.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileSID, profileName := lease.SID, lease.Name
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	managerClosed := false
+	t.Cleanup(func() {
+		if !managerClosed {
+			if err := manager.Close(); err != nil {
+				t.Errorf("cleanup synthetic lifecycle profile %q: %v", profileName, err)
+			}
+		}
+	})
+	restore, saclCaptured, err := temporarilyGrantFileReadExecute(workerPath, profileSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saclCaptured {
+		t.Log("SACL could not be read; this probe modifies only the synthetic executable DACL")
+	}
+	restored := false
+	t.Cleanup(func() {
+		if !restored {
+			if err := restore(); err != nil {
+				t.Errorf("restore synthetic lifecycle executable descriptor: %v", err)
+			}
+		}
+	})
+
+	for _, test := range []struct {
+		name     string
+		handler  string
+		deadline time.Duration
+		context  time.Duration
+		wantErr  error
+		maxTime  time.Duration
+	}{
+		{name: "crash", handler: "probe-crash", deadline: 4 * time.Second, context: 5 * time.Second},
+		{name: "malformed response", handler: "probe-malformed", deadline: 4 * time.Second, context: 5 * time.Second},
+		{name: "parent cancellation", handler: "probe-timeout", deadline: 5 * time.Second, context: 300 * time.Millisecond, wantErr: ErrIncomplete},
+		{name: "job memory limit", handler: "probe-memory", deadline: 20 * time.Second, context: 25 * time.Second, maxTime: 25 * time.Second},
+		{name: "job CPU time limit", handler: "probe-cpu", deadline: 20 * time.Second, context: 25 * time.Second, maxTime: 18 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, err := NewRequest("failure-request-"+test.handler, "failure-plan", 1, test.handler, "probe-v1", "synthetic",
+				[]byte("synthetic failure request"), Limits{MaxInputBytes: 1024, MaxOutputBytes: 4096, MaxItems: 10, MaxFindings: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := LaunchConfig{WorkerExecutable: workerPath, IsolationProfile: RequiredIsolationProfile,
+				Request: request, Expected: workerExpected(request), Deadline: test.deadline}
+			ctx, cancel := context.WithTimeout(context.Background(), test.context)
+			defer cancel()
+			started := time.Now()
+			result, launchErr := launchWithProfileManager(ctx, config, manager, false)
+			elapsed := time.Since(started)
+			if launchErr == nil || result.State != StateCleanupComplete || result.Response.CoverageComplete {
+				t.Fatalf("worker failure did not fail closed and clean up: state=%d complete=%t error=%v", result.State, result.Response.CoverageComplete, launchErr)
+			}
+			if test.handler == "probe-memory" {
+				t.Logf("OS-reported peaks: job=%d bytes process=%d bytes; parent stopped incomplete worker after %s",
+					result.PeakJobMemoryBytes, result.PeakProcessMemoryBytes, elapsed)
+				const measuredMemoryCeiling = uint64(240 << 20)
+				if result.PeakJobMemoryBytes > measuredMemoryCeiling || result.PeakProcessMemoryBytes > measuredMemoryCeiling {
+					t.Fatalf("OS-reported worker memory peak exceeded the hard 240 MiB measured ceiling")
+				}
+			}
+			if test.maxTime > 0 && elapsed > test.maxTime {
+				t.Fatalf("OS resource limit did not stop the synthetic worker before the parent deadline: elapsed=%s limit=%s peak-job=%d peak-process=%d",
+					elapsed, test.maxTime, result.PeakJobMemoryBytes, result.PeakProcessMemoryBytes)
+			}
+			if test.maxTime > 0 && (!result.Verified.AppContainerIdentity || !result.Verified.EmptyCapabilities || !result.Verified.JobMembership || !result.Verified.JobLimits) {
+				t.Fatalf("resource test ran without verified isolation controls: %+v", result.Verified)
+			}
+			if test.wantErr != nil && !errors.Is(launchErr, test.wantErr) {
+				t.Fatalf("failure class mismatch: got %v want %v", launchErr, test.wantErr)
+			}
+		})
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+	restored = true
+	if err := manager.Close(); err != nil {
+		t.Fatalf("delete and verify synthetic lifecycle profile: %v", err)
+	}
+	managerClosed = true
+}
+
 func temporarilyGrantFileReadExecute(path string, sid *windows.SID) (func() error, bool, error) {
 	if sid == nil {
 		return nil, false, ErrInvalidLaunchConfig
