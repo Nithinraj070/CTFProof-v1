@@ -7,9 +7,10 @@ reconciles each declared source/profile.
 
 It also runs the shared exact-declared-flag detector over each player-facing
 captured source as raw bytes. The streaming scanner recognizes UTF-8 and
-UTF-16LE/BE representations (UTF-16 matches must start at an even source-byte
-offset), uses the shared aggregate budget, and reports parent-assigned source
-IDs, raw byte offsets and redacted evidence. This can find literal flags inside
+UTF-16LE/BE byte representations at even or odd offsets, uses the shared
+aggregate budget, and reports parent-assigned source IDs, raw byte offsets and
+redacted evidence. This is byte-sequence matching: it does not validate or
+decode a well-formed UTF-16 text stream. It can find literal flags inside
 arbitrary binary content.
 
 Raw-byte scanning is not format inspection. It does not decode PCAP packets,

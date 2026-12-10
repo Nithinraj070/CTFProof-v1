@@ -21,10 +21,16 @@ type bytePattern struct {
 // Finding, and parent-owned Budget contracts. It does not decode or claim to
 // inspect the containing file format.
 func ScanBytes(ctx context.Context, reader io.Reader, descriptor StreamDescriptor, rules Rules, budget *Budget) (ScanResult, error) {
+	return scanBytesWithChunkSize(ctx, reader, descriptor, rules, budget, ScanChunkBytes)
+}
+
+// scanBytesWithChunkSize permits deterministic small-chunk regression tests;
+// production callers always use ScanChunkBytes through ScanBytes.
+func scanBytesWithChunkSize(ctx context.Context, reader io.Reader, descriptor StreamDescriptor, rules Rules, budget *Budget, chunkSize int) (ScanResult, error) {
 	result := ScanResult{Disposition: DispositionNotInspected}
 	if ctx == nil || reader == nil || descriptor.validate() != nil || !rules.Valid() || budget == nil ||
 		descriptor.Format != FormatRawBytes || descriptor.HandlerVersion != RawByteScannerVersion ||
-		descriptor.OffsetKind != OffsetSourceBytes {
+		descriptor.OffsetKind != OffsetSourceBytes || chunkSize < 1 || chunkSize > ScanChunkBytes {
 		return result, ErrInvalid
 	}
 	patterns := makeBytePatterns(rules.exact)
@@ -35,7 +41,7 @@ func ScanBytes(ctx context.Context, reader io.Reader, descriptor StreamDescripto
 		}
 	}
 	result.Disposition = DispositionPartial
-	buffer := make([]byte, ScanChunkBytes)
+	buffer := make([]byte, chunkSize)
 	carry := make([]byte, 0, maxPattern)
 	found := make(map[string]Finding)
 	for {
@@ -125,26 +131,16 @@ func encodeUTF16(value string, order binary.ByteOrder) []byte {
 
 func matchBytePatterns(ctx context.Context, data []byte, base uint64, descriptor StreamDescriptor, patterns []bytePattern, found map[string]Finding, budget *Budget) error {
 	for _, pattern := range patterns {
-		if ctx.Err() != nil {
-			return ErrBudget
-		}
 		if len(pattern.data) == 0 || len(pattern.data) > len(data) {
 			continue
 		}
 		for search := 0; search <= len(data)-len(pattern.data); {
-			relative := indexBytes(data[search:], pattern.data)
+			relative := bytes.Index(data[search:], pattern.data)
 			if relative < 0 {
 				break
 			}
 			start := search + relative
 			offset := base + uint64(start)
-			// UTF-16 literals are accepted only on a two-byte source boundary.
-			// This prevents a little-endian run from also matching the opposite
-			// endian pattern shifted by one byte across a preceding NUL.
-			if pattern.surface != "raw-byte-literals-utf8" && offset&1 != 0 {
-				search = start + 1
-				continue
-			}
 			key := pattern.surface + ":" + strconv.FormatUint(offset, 10)
 			if _, exists := found[key]; !exists {
 				if len(found) >= MaxFindings || budget.ChargeFinding(1) != nil {
@@ -159,10 +155,4 @@ func matchBytePatterns(ctx context.Context, data []byte, base uint64, descriptor
 		}
 	}
 	return nil
-}
-
-// indexBytes is kept as a small wrapper so the matching loop can advance one
-// byte and report overlapping occurrences without exposing pattern values.
-func indexBytes(data, pattern []byte) int {
-	return bytes.Index(data, pattern)
 }
