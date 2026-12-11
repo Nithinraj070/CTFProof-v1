@@ -19,6 +19,8 @@ Baseline inspected: `1d069b1510c8cae432d210e6d8065517aa15bd49`
 - `VBoxManage --version` succeeded, but read-only `VBoxManage list hostinfo`, `list vms`, and `list runningvms` failed with `E_ACCESSDENIED` from the VirtualBox COM API under this low-integrity session. VM inventory and host acceleration state are therefore **unknown**, not empty or unavailable.
 - Windows feature queries and WSL inventory were blocked by access controls. The checked standard Downloads, Documents, and Public Documents folders had no ISO/OVA/virtual-disk image at their top level; this was not a whole-disk search.
 - No VMware Workstation or QEMU executable was found on PATH or in the checked standard program locations.
+- Read-only `VBoxManage help startvm` output for this installed build exposes `--type=headless`; `help snapshot` lists `take`, `restore`, and `restorecurrent`; `help modifyvm` exposes UART server-pipe and client-pipe modes. These verify CLI command surfaces only. VM startup, snapshot restore, and named-pipe operation remain unverified because host inventory access is denied and no guest VM is available.
+- A recursive read-only scan of the profile Downloads, Desktop, Documents, and Public Documents folders found no ISO or VM disk files. The broader `C:\Projects` scan was stopped before completion, so media elsewhere remains unknown.
 
 Microsoft documents that the Hyper-V role cannot be installed on Windows Home and that Windows Sandbox is not supported on Home. Those are not candidates for this host edition without an OS edition change. An OS edition change is out of scope.
 
